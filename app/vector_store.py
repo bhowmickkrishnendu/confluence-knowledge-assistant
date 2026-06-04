@@ -25,6 +25,19 @@ import os
 import warnings
 from typing import List, Dict, Any, Optional
 import chromadb
+
+# Monkeypatch chromadb telemetry capture to a no-op at import time so
+# any telemetry calls made during module import or early client setup
+# don't raise signature errors (some chromadb versions call capture() with
+# unexpected args in certain environments).
+try:
+    if hasattr(chromadb, 'telemetry') and hasattr(chromadb.telemetry, 'capture'):
+        def _noop_capture(*args, **kwargs):
+            return None
+        chromadb.telemetry.capture = _noop_capture
+except Exception:
+    pass
+
 from chromadb.config import Settings as ChromaSettings
 # Import SentenceTransformer lazily inside __init__ after configuring HF cache
 
