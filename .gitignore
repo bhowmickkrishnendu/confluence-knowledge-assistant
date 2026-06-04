@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Virtualenv
+venv/
+.venv/
+
+# Logs and data
+logs/
+data/
+model_cache/
+
+# Environment
+.env
+.env.*
+
+# Chroma / DB
+data/chroma_db/
+
+# Editor files
+*.swp
+*.swo
+.DS_Store
+
+# Backup files created during edits
+*.bak

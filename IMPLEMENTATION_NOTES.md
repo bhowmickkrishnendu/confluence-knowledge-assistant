@@ -1,0 +1,493 @@
+# Implementation Notes  -  Confluence RAG on RHEL 9 (No Load Balancer)
+
+## Overview
+
+This document covers everything needed to take the Confluence RAG system
+from zero to a running production service on your Red Hat Enterprise Linux 9 VM,
+without a load balancer, using FastAPI served directly by uvicorn behind
+the OS firewall.
+
+---
+
+## Part 1: Pre-flight Checklist
+
+Before starting, confirm these on your RHEL 9 VM:
+
+```bash
+# Python 3.11 available?
+python3.11 --version
+
+# Can the VM reach your Confluence server?
+curl -u "your.email@company.com:your_password" \
+  "https://yourcompany.atlassian.net/wiki/rest/api/space?limit=1"
+# Should return JSON with space info
+
+# Can the VM reach Google APIs? (for Gemini)
+curl -s https://generativelanguage.googleapis.com/ | head -5
+# Should not time out or refuse connection
+
+# Disk space (ChromaDB + model + logs)
+df -h /opt
+# Need at least 5 GB free
+```
+
+---
+
+## Part 2: Installation
+
+### 2.1 System packages
+
+```bash
+sudo dnf update -y
+sudo dnf install -y \
+    python3.11 python3.11-devel python3-pip \
+    gcc gcc-c++ git curl wget
+```
+
+### 2.2 Deploy project files
+
+```bash
+# If you have the zip:
+sudo mkdir -p /opt/confluence_rag
+sudo unzip confluence_rag.zip -d /opt/confluence_rag
+cd /opt/confluence_rag
+
+# OR if using git:
+sudo git clone https://your-git-server/confluence_rag.git /opt/confluence_rag
+cd /opt/confluence_rag
+```
+
+### 2.3 Create dedicated service user
+
+```bash
+# A non-login system user  -  principle of least privilege
+sudo useradd --system --no-create-home \
+             --shell /sbin/nologin ragapp
+
+# Own the project directory
+sudo chown -R ragapp:ragapp /opt/confluence_rag
+```
+
+### 2.4 Python virtual environment
+
+```bash
+cd /opt/confluence_rag
+
+# Create venv as the app user
+sudo -u ragapp python3.11 -m venv venv
+
+# Install dependencies
+sudo -u ragapp venv/bin/pip install --upgrade pip
+sudo -u ragapp venv/bin/pip install -r requirements.txt
+
+# This downloads the embedding model the first time (~90 MB)
+# Run this once to pre-download it:
+sudo -u ragapp venv/bin/python3 -c "
+from sentence_transformers import SentenceTransformer
+SentenceTransformer('all-MiniLM-L6-v2')
+print('Embedding model downloaded successfully')
+"
+```
+
+---
+
+## Part 3: Configuration
+
+### 3.1 Create the .env file
+
+```bash
+sudo cp /opt/confluence_rag/.env.example /opt/confluence_rag/.env
+sudo nano /opt/confluence_rag/.env
+```
+
+Fill in all values:
+
+```ini
+# Confluence  -  self-hosted example:
+CONFLUENCE_BASE_URL=http://192.168.10.50:8090
+# OR cloud:
+CONFLUENCE_BASE_URL=https://yourcompany.atlassian.net/wiki
+
+CONFLUENCE_USERNAME=john.doe@company.com
+CONFLUENCE_PASSWORD=your_password_here
+
+# Comma-separated space keys (no spaces between)
+# Find in Confluence: Browse  ->  Space  ->  Space Settings  ->  Space Key
+CONFLUENCE_SPACE_KEYS=ITES,HR,OPS
+
+# Gemini key from https://aistudio.google.com/
+GEMINI_API_KEY=AIzaSy...
+
+# Where to persist the vector database on this VM
+CHROMA_DB_PATH=/opt/confluence_rag/data/chroma_db
+
+# Reindex cron (UTC): default 2 AM daily
+REINDEX_CRON=0 2 * * *
+```
+
+### 3.2 Protect the .env file
+
+```bash
+# Only the ragapp user can read it  -  no one else
+sudo chown ragapp:ragapp /opt/confluence_rag/.env
+sudo chmod 600 /opt/confluence_rag/.env
+```
+
+### 3.3 Create data directories
+
+```bash
+sudo -u ragapp mkdir -p /opt/confluence_rag/data/chroma_db
+sudo -u ragapp mkdir -p /opt/confluence_rag/logs
+```
+
+---
+
+## Part 4: Test Before Running as a Service
+
+Always test manually first  -  it's easier to debug:
+
+```bash
+cd /opt/confluence_rag
+
+# Run as the ragapp user, loading the .env
+sudo -u ragapp bash -c "
+  set -a; source .env; set +a
+  venv/bin/uvicorn main:app --host 0.0.0.0 --port 8000
+"
+```
+
+In another terminal:
+
+```bash
+# Health check
+curl http://localhost:8000/health
+
+# Check status (no pages indexed yet)
+curl http://localhost:8000/status
+
+# Trigger first full index (takes a few minutes depending on page count)
+curl -X POST http://localhost:8000/index/full
+
+# Watch the logs in the first terminal to see progress
+# Then test a search
+curl -X POST http://localhost:8000/search \
+  -H "Content-Type: application/json" \
+  -d '{"question": "How do I request access to the HR portal?"}'
+```
+
+Press Ctrl+C to stop when done testing.
+
+---
+
+## Part 5: Systemd Service
+
+Running as a systemd service means the application:
+- Starts automatically when the VM boots
+- Restarts automatically if it crashes
+- Has its logs in journald
+
+### 5.1 Create the service file
+
+```bash
+sudo tee /etc/systemd/system/confluence-rag.service > /dev/null << 'EOF'
+[Unit]
+Description=Confluence RAG API
+Documentation=https://github.com/yourorg/confluence-rag
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ragapp
+Group=ragapp
+WorkingDirectory=/opt/confluence_rag
+EnvironmentFile=/opt/confluence_rag/.env
+
+ExecStart=/opt/confluence_rag/venv/bin/uvicorn main:app \
+    --host 0.0.0.0 \
+    --port 8000 \
+    --workers 2 \
+    --log-level info
+
+# Restart policy  -  restart after 5 seconds on any failure
+Restart=always
+RestartSec=5
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=confluence-rag
+
+# Security hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths=/opt/confluence_rag/data /opt/confluence_rag/logs
+
+[Install]
+WantedBy=multi-user.target
+EOF
+```
+
+### 5.2 Enable and start
+
+```bash
+# Reload systemd so it sees the new file
+sudo systemctl daemon-reload
+
+# Enable: start automatically on boot
+sudo systemctl enable confluence-rag
+
+# Start now
+sudo systemctl start confluence-rag
+
+# Check it's running
+sudo systemctl status confluence-rag
+
+# Watch live logs
+sudo journalctl -u confluence-rag -f
+```
+
+### 5.3 Useful service commands
+
+```bash
+sudo systemctl stop confluence-rag        # stop
+sudo systemctl restart confluence-rag     # restart (e.g., after .env change)
+sudo systemctl status confluence-rag      # current status
+
+# View last 100 log lines
+sudo journalctl -u confluence-rag -n 100
+
+# View logs since midnight
+sudo journalctl -u confluence-rag --since today
+```
+
+---
+
+## Part 6: Firewall Configuration
+
+Your VM uses firewalld. Open port 8000 for your internal network only:
+
+```bash
+# Option A: Open to all (not recommended for production)
+sudo firewall-cmd --permanent --add-port=8000/tcp
+sudo firewall-cmd --reload
+
+# Option B: Open only to specific internal subnet (recommended)
+# Replace 192.168.10.0/24 with your office network subnet
+sudo firewall-cmd --permanent --add-rich-rule='
+  rule family="ipv4"
+  source address="192.168.10.0/24"
+  port protocol="tcp" port="8000"
+  accept'
+sudo firewall-cmd --reload
+
+# Verify rules
+sudo firewall-cmd --list-all
+```
+
+---
+
+## Part 7: First-Time Indexing
+
+After the service is running, trigger the initial index:
+
+```bash
+# Trigger full crawl (runs in background, returns immediately)
+curl -X POST http://your-vm-ip:8000/index/full
+
+# Monitor progress (run every 30 seconds)
+watch -n 30 'curl -s http://your-vm-ip:8000/status | python3 -m json.tool'
+
+# OR watch the application logs
+sudo journalctl -u confluence-rag -f
+```
+
+How long does it take?
+- 50 pages:  ~1 - 2 minutes
+- 200 pages: ~5 - 8 minutes
+- 500 pages: ~15 - 20 minutes
+
+(Most time is network I/O to Confluence + embedding computation on CPU)
+
+---
+
+## Part 8: Re-indexing When Pages Change
+
+### Strategy
+
+| Situation | Action | Command |
+|-----------|--------|---------|
+| Nightly automatic | Cron (2 AM UTC) | Runs automatically |
+| You just edited a page | Re-index that page | `curl -X POST .../index/page/PAGE_ID` |
+| Many pages changed | Incremental | `curl -X POST .../index/incremental` |
+| Major restructure | Full rebuild | `curl -X POST .../index/full` |
+
+### Finding a page ID in Confluence
+
+1. Open the Confluence page in your browser
+2. Click "..." (more options)  ->  Page Information
+3. The URL will contain `pageId=XXXXXXX`
+
+OR extract from the URL:
+`http://confluence/pages/viewpage.action?pageId=12345678`  ->  ID is `12345678`
+
+### Re-index a specific page immediately
+
+```bash
+curl -X POST http://your-vm-ip:8000/index/page/12345678
+```
+
+Response:
+```json
+{
+  "page_id": "12345678",
+  "title": "VPN Access Policy",
+  "chunks_added": 4
+}
+```
+
+---
+
+## Part 9: How Your UI Will Integrate
+
+Your UI team only needs to call one endpoint:
+
+### POST /search
+
+**Request:**
+```json
+{
+  "question": "How do I request access to the ITES ticketing system?",
+  "top_k": 5,
+  "space_key": "ITES"
+}
+```
+
+**Response:**
+```json
+{
+  "answer": "To request access to the ITES ticketing system, submit a ticket in ServiceDesk...",
+  "sources": [
+    {
+      "title": "ITES Access Request Procedure",
+      "url": "http://confluence/pages/viewpage.action?pageId=12345",
+      "space_key": "ITES",
+      "score": 0.92
+    },
+    {
+      "title": "New Employee Onboarding Checklist",
+      "url": "http://confluence/pages/viewpage.action?pageId=67890",
+      "space_key": "ITES",
+      "score": 0.78
+    }
+  ],
+  "chunks_used": 3,
+  "total_chunks_found": 3
+}
+```
+
+**Your UI should display:**
+- `answer` as the main response text
+- `sources` as clickable links  -  "Read more in: [title]"
+
+**Optional parameters:**
+- `space_key`: restrict to one Confluence space (useful if you have ITES, HR, OPS spaces)
+- `top_k`: how many source chunks to retrieve (default 5, max 20)
+- `min_score`: minimum relevance threshold (0 - 1, default 0.25)
+
+---
+
+## Part 10: Monitoring and Maintenance
+
+### Check current status
+
+```bash
+curl -s http://your-vm-ip:8000/status | python3 -m json.tool
+```
+
+Returns:
+```json
+{
+  "index": {
+    "last_full_index": "2026-06-01T02:00:00Z",
+    "last_incremental_index": "2026-06-04T02:00:00Z",
+    "total_pages_indexed": 312,
+    "total_chunks_indexed": 1840,
+    "status": "ok"
+  },
+  "scheduler": {
+    "running": true,
+    "cron": "0 2 * * *",
+    "jobs": [{ "next_run": "2026-06-05T02:00:00+00:00" }]
+  },
+  "vector_store": {
+    "live_chunk_count": 1840
+  }
+}
+```
+
+### Application logs
+
+```bash
+# Live logs
+sudo journalctl -u confluence-rag -f
+
+# Last hour
+sudo journalctl -u confluence-rag --since "1 hour ago"
+
+# Application log file (rotated daily, kept 30 days)
+tail -f /opt/confluence_rag/logs/app.log
+```
+
+### List all indexed pages
+
+```bash
+curl -s "http://your-vm-ip:8000/index/pages" | python3 -m json.tool
+# Filter by space:
+curl -s "http://your-vm-ip:8000/index/pages?space_key=ITES" | python3 -m json.tool
+```
+
+### Remove a deleted Confluence page from index
+
+```bash
+curl -X DELETE http://your-vm-ip:8000/index/page/12345678
+```
+
+---
+
+## Part 11: Updating the Application
+
+When you update the code:
+
+```bash
+cd /opt/confluence_rag
+
+# Pull latest code
+sudo -u ragapp git pull origin main
+
+# If requirements.txt changed:
+sudo -u ragapp venv/bin/pip install -r requirements.txt
+
+# Restart the service
+sudo systemctl restart confluence-rag
+
+# Verify it came back up
+sudo systemctl status confluence-rag
+sudo journalctl -u confluence-rag -n 20
+```
+
+---
+
+## Part 12: Known Limitations and Operational Notes
+
+| Item | Note |
+|------|------|
+| Confluence attachments (PDFs, Word docs) | Not indexed  -  text in page body only |
+| Non-English pages | Supported but answer quality may vary |
+| Very long pages (100+ KB HTML) | Chunked into multiple pieces  -  works fine |
+| Gemini rate limits | Free tier: 15 req/min. For heavy use, upgrade to paid |
+| Embedding model | Runs on CPU  -  each query takes ~50 - 200ms |
+| ChromaDB size | ~500 pages  ->  ~50 - 100 MB on disk |
+| Concurrent searches | uvicorn with 2 workers handles ~20 concurrent users |
+| Password rotation | Update .env and restart: `systemctl restart confluence-rag` |
