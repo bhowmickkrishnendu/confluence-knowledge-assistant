@@ -85,7 +85,7 @@ class RAGEngine:
             model_name        = "gemini-3.5-flash",
             system_instruction = SYSTEM_INSTRUCTION,
         )
-        logger.info("RAG engine initialised with Gemini 1.5 Flash")
+        logger.info("RAG engine initialised with Gemini 3.5 Flash")
 
     def query(
         self,
