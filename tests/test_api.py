@@ -77,6 +77,50 @@ def test_search_validates_short_question():
     assert resp.status_code == 422
 
 
+def test_rag_suppresses_sources_when_answer_not_found(monkeypatch):
+    """
+    Ensure RAGEngine returns an explicit "not found" answer with no sources.
+    This tests the behavior where the model says it could not find information;
+    in that case sources and chunk counts must be cleared to avoid confusion.
+    """
+    from app.rag_engine import RAGEngine
+
+    # Mock VectorStore.search to return some hits (so retrieval happens)
+    mock_vs = MagicMock()
+    mock_vs.search.return_value = [
+        {
+            "page_id": "1",
+            "title": "Doc 1",
+            "url": "http://conf/1",
+            "space_key": "TEST",
+            "score": 0.5,
+            "text": "some relevant text",
+        }
+    ]
+
+    # Patch the Gemini model used inside RAGEngine to return a "not found" message
+    class FakeResponse:
+        def __init__(self, text):
+            self.text = text
+
+    class FakeModel:
+        def __init__(self, *args, **kwargs):
+            pass
+        def generate_content(self, prompt):
+            return FakeResponse("I could not find this in the documentation.")
+
+    monkeypatch.setattr('app.rag_engine.genai.configure', lambda *a, **k: None)
+    monkeypatch.setattr('app.rag_engine.genai.GenerativeModel', FakeModel)
+
+    engine = RAGEngine(vector_store=mock_vs)
+    result = engine.query("Where is the VPN policy?")
+
+    assert "could not find" in result["answer"].lower()
+    assert result["sources"] == []
+    assert result["chunks_used"] == 0
+    assert result["total_chunks_found"] == 0
+
+
 if __name__ == "__main__":
     test_health()
     test_search_no_engine_returns_503()
