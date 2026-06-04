@@ -169,6 +169,16 @@ class RAGEngine:
                 }
 
         sources = sorted(seen_pages.values(), key=lambda x: x["score"], reverse=True)
+        # If the model explicitly states it could not find info, don't return any sources
+        import re
+        not_found_pattern = re.compile(r"could not find|not in the documentation", re.I)
+        if not_found_pattern.search(answer):
+            return {
+                "answer":             answer,
+                "sources":            [],
+                "chunks_used":        0,
+                "total_chunks_found": 0,
+            }
 
         return {
             "answer":              answer,
