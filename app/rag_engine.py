@@ -17,6 +17,8 @@ Why RAG instead of just asking Gemini?
 """
 
 import json
+import re
+import copy
 from typing import List, Dict, Any, Optional
 import google.generativeai as genai
 
@@ -64,6 +66,56 @@ If the answer is not in the context, say "I could not find this in the documenta
 ---
 Question: {query}
 Answer:"""
+
+
+SENSITIVE_LABELS = r'(password|pwd|passphrase|secret(?:\s*key)?|token|access\s*key|api\s*key|private\s*key|mfa|otp|one[-\s]*time\s*password)'
+
+
+def _mask_sensitive_in_text(text: str) -> (str, bool):
+    """Redact likely sensitive values (passwords, tokens, keys) from text.
+
+    Returns a tuple of (redacted_text, found_flag).
+    """
+    if not text:
+        return text, False
+
+    masked = text
+    found = False
+
+    # 1) Labels followed by a value (e.g. "password: Ts1G1nComT@" or "password is `Ts1G1nComT@`")
+    pattern_label_value = re.compile(
+        rf'(?P<label>{SENSITIVE_LABELS})\s*(?:[:\-–—]|\s+is\s+)\s*(?P<val>(`[^`]+`|\*\*[^*]+\*\*|"[^"]+"|\'[^\']+\'|\S+))',
+        re.I,
+    )
+
+    def _repl_label(m: re.Match) -> str:
+        nonlocal found
+        found = True
+        return f"{m.group('label')}: *****"
+
+    masked = pattern_label_value.sub(_repl_label, masked)
+
+    # 2) Backtick-enclosed tokens that look like secrets
+    def _mask_backtick(m: re.Match) -> str:
+        nonlocal found
+        inner = m.group(1)
+        if len(inner) >= 6 and (re.search(r'\d', inner) or re.search(r'[A-Za-z]', inner)):
+            found = True
+            return '`*****`'
+        return m.group(0)
+
+    masked = re.sub(r'`([^`]+)`', _mask_backtick, masked)
+
+    # 3) Long-looking base64 or hex tokens
+    def _mask_long_token(m: re.Match) -> str:
+        nonlocal found
+        found = True
+        return '*****'
+
+    masked = re.sub(r'\b[A-Za-z0-9+/]{20,}={0,2}\b', _mask_long_token, masked)
+    masked = re.sub(r'\b[a-fA-F0-9]{20,}\b', _mask_long_token, masked)
+
+    return masked, found
 
 
 # -- RAG ENGINE ----------------------------------------------------------------
@@ -143,7 +195,17 @@ class RAGEngine:
             }
 
         # -- STEP 2: Build prompt ----------------------------------------------
-        prompt = _build_prompt(question, hits)
+        # Redact sensitive values from the hit texts so they are not sent to Gemini
+        redacted_hits = copy.deepcopy(hits)
+        found_in_context = False
+        for h in redacted_hits:
+            text = h.get("text") or ""
+            masked_text, found = _mask_sensitive_in_text(text)
+            h["text"] = masked_text
+            if found:
+                found_in_context = True
+
+        prompt = _build_prompt(question, redacted_hits)
 
         # -- STEP 3: Call Gemini -----------------------------------------------
         try:
@@ -155,6 +217,10 @@ class RAGEngine:
                 "I encountered an error generating the answer. "
                 "The relevant documentation was found  -  please see the sources below."
             )
+
+        # Mask any sensitive values that might have been returned in the answer
+        answer, found_in_answer = _mask_sensitive_in_text(answer)
+        found_any_sensitive = found_in_context or found_in_answer
 
         # -- STEP 4: Deduplicate sources (same page may have multiple chunks) --
         seen_pages = {}
@@ -179,6 +245,14 @@ class RAGEngine:
                 "chunks_used":        0,
                 "total_chunks_found": 0,
             }
+
+        # If we detected/masked any sensitive values, append a short notice
+        if found_any_sensitive:
+            caution = (
+                "\n\n[Security Notice] Sensitive information (passwords, tokens, or keys) was detected "
+                "and has been masked for safety. You can check the sources listed below for details."
+            )
+            answer = answer + caution
 
         return {
             "answer":              answer,
