@@ -64,3 +64,10 @@ class Settings(BaseSettings):
 
 # Singleton  -  import this everywhere
 settings = Settings()
+
+# Ensure HF_HOME is set early so downstream modules (transformers/sentence-transformers)
+# will respect the configured model cache directory even if they are imported later.
+try:
+    os.environ.setdefault('HF_HOME', os.path.abspath(settings.model_cache_dir))
+except Exception:
+    pass

@@ -22,6 +22,7 @@ Why sentence-transformers for embeddings?
 """
 
 import os
+import warnings
 from typing import List, Dict, Any, Optional
 import chromadb
 from chromadb.config import Settings as ChromaSettings
@@ -43,6 +44,17 @@ class VectorStore:
     def __init__(self):
         os.makedirs(settings.chroma_db_path, exist_ok=True)
 
+        # Disable ChromaDB telemetry capture function (workaround for
+        # incompatible telemetry backends that raise capture() signature errors).
+        try:
+            if hasattr(chromadb, 'telemetry') and hasattr(chromadb.telemetry, 'capture'):
+                def _noop_capture(*args, **kwargs):
+                    return None
+                chromadb.telemetry.capture = _noop_capture
+        except Exception:
+            # Best-effort; if this fails, continue and let client init handle it
+            pass
+
         # Persistent ChromaDB client  -  data survives restarts
         self._client = chromadb.PersistentClient(
             path=settings.chroma_db_path,
@@ -58,7 +70,20 @@ class VectorStore:
         # can be loaded from a local cache (useful in air-gapped or restricted envs).
         model_cache = getattr(settings, 'model_cache_dir', './model_cache')
         os.environ.setdefault('HF_HOME', os.path.abspath(model_cache))
-        os.environ.setdefault('TRANSFORMERS_CACHE', os.path.abspath(model_cache))
+        # TRANSFORMERS_CACHE is deprecated in newer transformers; avoid setting
+        # it to prevent FutureWarning. Transformers will respect HF_HOME.
+        # os.environ.setdefault('TRANSFORMERS_CACHE', os.path.abspath(model_cache))
+
+        # Suppress the specific FutureWarning emitted by transformers about
+        # TRANSFORMERS_CACHE deprecation to keep startup logs clean.
+        try:
+            warnings.filterwarnings(
+                'ignore',
+                category=FutureWarning,
+                module=r'transformers\.utils\.hub'
+            )
+        except Exception:
+            pass
 
         # Normalise common model name variants (some envs strip hyphens)
         model_name = settings.embedding_model

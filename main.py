@@ -27,6 +27,24 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+# Ensure HF_HOME is set early so transformers / sentence-transformers
+# will pick up the configured model cache directory before they are imported.
+model_cache = os.environ.get('MODEL_CACHE_DIR')
+if not model_cache and os.path.exists('.env'):
+    try:
+        with open('.env', 'r', encoding='utf-8') as f:
+            for ln in f:
+                if ln.strip().startswith('MODEL_CACHE_DIR='):
+                    model_cache = ln.split('=', 1)[1].strip().strip('"').strip("'")
+                    break
+    except Exception:
+        model_cache = None
+
+if not model_cache:
+    model_cache = './model_cache'
+
+os.environ.setdefault('HF_HOME', os.path.abspath(model_cache))
+
 from app.config import settings
 from app.logger import logger
 from app.vector_store import VectorStore   # now safe
