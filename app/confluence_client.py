@@ -1,8 +1,18 @@
 """
 app/confluence_client.py
 ------------------------
-Fetches pages from Confluence using the REST API v1 with Basic Auth
-(username + password). Works for both Confluence Cloud and self-hosted.
+Fetches pages from Confluence using the REST API v1 with HTTP Basic Auth.
+Supports two interchangeable auth methods (priority: API token > password):
+
+  Method 1 – Username + Password:
+      CONFLUENCE_USERNAME=your.email@company.com
+      CONFLUENCE_PASSWORD=your_password_here
+
+  Method 2 – API Token (recommended for Confluence Cloud):
+      CONFLUENCE_USERNAME=your.email@company.com
+      CONFLUENCE_API_TOKEN=your_api_token_here
+
+Works for both Confluence Cloud and self-hosted Server / Data Center.
 
 Key capabilities:
   - Crawl entire spaces or specific page IDs
@@ -40,16 +50,27 @@ class PageRecord:
 class ConfluenceClient:
     """
     Wraps the Confluence REST API.
-    Supports Basic Auth with username + password.
+    Supports HTTP Basic Auth with either:
+      • username + password  (CONFLUENCE_USERNAME + CONFLUENCE_PASSWORD)
+      • username + API token (CONFLUENCE_USERNAME + CONFLUENCE_API_TOKEN)
+    API token takes priority when both are supplied.
     """
 
     BATCH_SIZE = 50   # pages per API call (max Confluence allows is 50 - 100)
 
     def __init__(self):
         self.base_url = settings.confluence_base_url.rstrip("/")
-        self.auth     = HTTPBasicAuth(
-            settings.confluence_username,
-            settings.confluence_password,
+
+        # Determine which auth method is active and log it clearly
+        if settings.confluence_api_token:
+            auth_method = "API Token"
+        else:
+            auth_method = "Username + Password"
+        logger.info(f"Confluence auth method: {auth_method} (user: {settings.confluence_username})")
+
+        self.auth = HTTPBasicAuth(
+            settings.confluence_username or "",
+            settings.confluence_auth_password,   # resolves token > password automatically
         )
         self.session  = requests.Session()
         self.session.auth = self.auth
@@ -74,7 +95,9 @@ class ConfluenceClient:
                 resp = self.session.get(url, params=params, timeout=30)
                 if resp.status_code == 401:
                     raise PermissionError(
-                        "Confluence authentication failed. Check CONFLUENCE_USERNAME and CONFLUENCE_PASSWORD."
+                        "Confluence authentication failed. "
+                        "Check CONFLUENCE_USERNAME and either "
+                        "CONFLUENCE_PASSWORD or CONFLUENCE_API_TOKEN in your .env file."
                     )
                 if resp.status_code == 403:
                     raise PermissionError(

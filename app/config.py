@@ -1,9 +1,21 @@
 """
 app/config.py
 Loads all settings from the .env file. Every other module imports from here.
+
+Authentication (choose ONE method – both are supported with automatic fallback):
+  Method 1 – Username + Password (Confluence Server / Data Center / Cloud):
+      CONFLUENCE_USERNAME=your.email@company.com
+      CONFLUENCE_PASSWORD=your_password_here
+
+  Method 2 – API Token (Confluence Cloud preferred, also works on Server 7.9+):
+      CONFLUENCE_API_TOKEN=your_api_token_here
+      CONFLUENCE_USERNAME=your.email@company.com   # still required as the token "user"
+
+  Fallback order:  API Token  →  Username + Password
+  At least one complete auth method must be supplied or startup will fail.
 """
 from pydantic_settings import BaseSettings
-from pydantic import Field
+from pydantic import Field, model_validator
 from typing import List, Optional
 import os
 
@@ -11,8 +23,36 @@ import os
 class Settings(BaseSettings):
     # -- Confluence ------------------------------------------------------------
     confluence_base_url: str = Field(..., env="CONFLUENCE_BASE_URL")
-    confluence_username: str = Field(..., env="CONFLUENCE_USERNAME")
-    confluence_password: str = Field(..., env="CONFLUENCE_PASSWORD")
+
+    # Auth Method 1: username + password  (either field may be empty if using token)
+    confluence_username: Optional[str] = Field(None, env="CONFLUENCE_USERNAME")
+    confluence_password: Optional[str] = Field(None, env="CONFLUENCE_PASSWORD")
+
+    # Auth Method 2: API Token  (set this instead of, or in addition to, password)
+    # When set, it takes priority over CONFLUENCE_PASSWORD.
+    confluence_api_token: Optional[str] = Field(None, env="CONFLUENCE_API_TOKEN")
+
+    @model_validator(mode="after")
+    def _check_auth(self) -> "Settings":
+        """Ensure at least one usable auth method is configured."""
+        has_token    = bool(self.confluence_api_token and self.confluence_username)
+        has_userpass = bool(self.confluence_username   and self.confluence_password)
+        if not has_token and not has_userpass:
+            raise ValueError(
+                "Confluence authentication is not configured.\n"
+                "Provide either:\n"
+                "  • CONFLUENCE_API_TOKEN + CONFLUENCE_USERNAME, or\n"
+                "  • CONFLUENCE_USERNAME  + CONFLUENCE_PASSWORD"
+            )
+        return self
+
+    @property
+    def confluence_auth_password(self) -> str:
+        """
+        Returns the credential to use as the HTTP Basic Auth 'password'.
+        API token takes priority; falls back to plain password.
+        """
+        return self.confluence_api_token or self.confluence_password or ""
 
     # Space keys come as a comma-separated string; we parse into a list
     confluence_space_keys_raw: str = Field("", env="CONFLUENCE_SPACE_KEYS")

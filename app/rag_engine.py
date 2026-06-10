@@ -20,7 +20,8 @@ import json
 import re
 import copy
 from typing import List, Dict, Any, Optional
-import google.generativeai as genai
+from google import genai
+from google.genai import types
 
 from app.config import settings
 from app.vector_store import VectorStore
@@ -131,13 +132,13 @@ class RAGEngine:
     def __init__(self, vector_store: VectorStore):
         self._vs = vector_store
 
-        # Configure Gemini
-        genai.configure(api_key=settings.gemini_api_key)
-        self._model = genai.GenerativeModel(
-            model_name        = "gemini-3.5-flash",
-            system_instruction = SYSTEM_INSTRUCTION,
+        # Configure Gemini using the current google.genai SDK
+        self._client = genai.Client(api_key=settings.gemini_api_key)
+        self._model_name = "gemini-2.0-flash"
+        self._generate_config = types.GenerateContentConfig(
+            system_instruction=SYSTEM_INSTRUCTION,
         )
-        logger.info("RAG engine initialised with Gemini 3.5 Flash")
+        logger.info(f"RAG engine initialised with Gemini model: {self._model_name}")
 
     def query(
         self,
@@ -209,8 +210,12 @@ class RAGEngine:
 
         # -- STEP 3: Call Gemini -----------------------------------------------
         try:
-            response = self._model.generate_content(prompt)
-            answer   = response.text.strip()
+            response = self._client.models.generate_content(
+                model=self._model_name,
+                contents=prompt,
+                config=self._generate_config,
+            )
+            answer = response.text.strip()
         except Exception as e:
             logger.error(f"Gemini API error: {e}")
             answer = (

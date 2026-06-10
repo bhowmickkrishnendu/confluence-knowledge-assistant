@@ -11,6 +11,19 @@ echo "=============================================="
 echo "  Confluence RAG  -  RHEL 9 Initial Setup"
 echo "=============================================="
 
+PYTHON_BIN=""
+for candidate in python3.14 python3.13 python3.12 python3.11; do
+    if command -v "$candidate" >/dev/null 2>&1; then
+        PYTHON_BIN="$candidate"
+        break
+    fi
+done
+
+if [ -z "$PYTHON_BIN" ]; then
+    echo "ERROR: Python 3.11+ not found. Install Python 3.11 to 3.14 and retry."
+    exit 1
+fi
+
 # -- 1. SYSTEM DEPENDENCIES ----------------------------------------------------
 echo "[1/7] Installing system dependencies..."
 sudo dnf install -y \
@@ -24,7 +37,7 @@ sudo dnf install -y \
     wget
 
 # Confirm Python version
-python3.11 --version
+"$PYTHON_BIN" --version
 
 # -- 2. PROJECT DIRECTORY ------------------------------------------------------
 echo "[2/7] Setting up project directory..."
@@ -44,7 +57,7 @@ echo "Project deployed to: $APP_DIR"
 # -- 3. PYTHON VIRTUAL ENVIRONMENT ---------------------------------------------
 echo "[3/7] Creating Python virtual environment..."
 cd $APP_DIR
-sudo -u $APP_USER python3.11 -m venv venv
+sudo -u $APP_USER "$PYTHON_BIN" -m venv venv
 sudo -u $APP_USER $APP_DIR/venv/bin/pip install --upgrade pip
 sudo -u $APP_USER $APP_DIR/venv/bin/pip install -r requirements.txt
 
@@ -60,9 +73,22 @@ if [ ! -f "$APP_DIR/.env" ]; then
     echo "  ⚠️  IMPORTANT: Edit $APP_DIR/.env and fill in:"
     echo "     - CONFLUENCE_BASE_URL"
     echo "     - CONFLUENCE_USERNAME"
-    echo "     - CONFLUENCE_PASSWORD"
+    echo ""
+    echo "     Authentication  -  choose ONE of:"
+    echo "     Method 1 (Username + Password):"
+    echo "       CONFLUENCE_PASSWORD=your_password_here"
+    echo ""
+    echo "     Method 2 (API Token, recommended for Confluence Cloud):"
+    echo "       CONFLUENCE_API_TOKEN=your_api_token_here"
+    echo "       (get token: https://id.atlassian.com/manage-profile/security/api-tokens)"
+    echo "       (leave CONFLUENCE_PASSWORD empty when using a token)"
+    echo ""
     echo "     - CONFLUENCE_SPACE_KEYS"
     echo "     - GEMINI_API_KEY"
+    echo ""
+    echo "  Verify Confluence connectivity before starting:"
+    echo "    curl -u 'user@company.com:password_or_token' \\"
+    echo "      '\${CONFLUENCE_BASE_URL}/rest/api/space?limit=1'"
     echo ""
 else
     echo ".env already exists  -  skipping"

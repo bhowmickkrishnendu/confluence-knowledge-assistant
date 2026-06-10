@@ -17,9 +17,14 @@ Run:
 """
 
 # --- SQLite compatibility patch (MUST BE FIRST) ---
-__import__("pysqlite3")
+# Some Linux hosts ship an old sqlite3 that can break ChromaDB.
+# Use bundled pysqlite3 when available, otherwise fall back to stdlib sqlite3.
 import sys
-sys.modules["sqlite3"] = sys.modules.pop("pysqlite3")
+try:
+    import pysqlite3  # type: ignore
+    sys.modules["sqlite3"] = pysqlite3
+except ModuleNotFoundError:
+    pass
 # --------------------------------------------------
 
 import os

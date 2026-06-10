@@ -3,6 +3,8 @@
 Ask questions about your internal ITES documentation.
 Answers are grounded in live Confluence pages, with direct source URLs.
 
+Python compatibility: 3.11 to 3.14.
+
 ---
 
 ## What It Does
@@ -71,14 +73,62 @@ confluence_rag/
 
 ---
 
+## Confluence Authentication
+
+Two auth methods are supported. The application auto-detects which to use — **API token takes priority** when both are set.
+
+### Method 1 — Username + Password
+
+```bash
+# In .env:
+CONFLUENCE_USERNAME=your.email@company.com
+CONFLUENCE_PASSWORD=your_password_here
+```
+
+**Verify it works (curl):**
+```bash
+curl -u "your.email@company.com:your_password" \
+  "https://yourcompany.atlassian.net/wiki/rest/api/space?limit=1"
+# Should return JSON with space info, e.g.: {"results":[{"key":"ITES",...}]}
+```
+
+For self-hosted Confluence:
+```bash
+curl -u "your.email@company.com:your_password" \
+  "http://192.168.1.50:8090/rest/api/space?limit=1"
+```
+
+### Method 2 — API Token (recommended for Confluence Cloud)
+
+Generate a token at: https://id.atlassian.com/manage-profile/security/api-tokens
+
+```bash
+# In .env:
+CONFLUENCE_USERNAME=your.email@company.com
+CONFLUENCE_API_TOKEN=your_api_token_here
+# (leave CONFLUENCE_PASSWORD empty or remove it)
+```
+
+**Verify it works (curl — token replaces password in Basic Auth):**
+```bash
+curl -u "your.email@company.com:your_api_token_here" \
+  "https://yourcompany.atlassian.net/wiki/rest/api/space?limit=1"
+# Should return JSON with space info
+```
+
+> **Priority rule:** If `CONFLUENCE_API_TOKEN` is set, it is always used and `CONFLUENCE_PASSWORD` is ignored.
+> The startup log line `Confluence auth method: API Token (user: ...)` confirms which method is active.
+
+---
+
 ## Quick Start (Development)
 
 ```bash
 # 1. Clone and enter project
 cd confluence_rag
 
-# 2. Create virtual environment
-python3.11 -m venv venv
+# 2. Create virtual environment (Python 3.11 to 3.14)
+python -m venv venv
 source venv/bin/activate
 
 # 3. Install dependencies

@@ -14,13 +14,23 @@ the OS firewall.
 Before starting, confirm these on your RHEL 9 VM:
 
 ```bash
-# Python 3.11 available?
-python3.11 --version
+# Python 3.11+ available? (3.11 to 3.14 supported)
+python3 --version
 
 # Can the VM reach your Confluence server?
+# -- Method 1: Username + Password --
 curl -u "your.email@company.com:your_password" \
   "https://yourcompany.atlassian.net/wiki/rest/api/space?limit=1"
+# Should return JSON with space info, e.g.: {"results":[{"key":"ITES",...}]}
+
+# -- Method 2: API Token (token replaces password in Basic Auth) --
+curl -u "your.email@company.com:your_api_token_here" \
+  "https://yourcompany.atlassian.net/wiki/rest/api/space?limit=1"
 # Should return JSON with space info
+
+# Self-hosted Confluence example:
+curl -u "your.email@company.com:your_password_or_token" \
+  "http://192.168.1.50:8090/rest/api/space?limit=1"
 
 # Can the VM reach Google APIs? (for Gemini)
 curl -s https://generativelanguage.googleapis.com/ | head -5
@@ -42,6 +52,9 @@ sudo dnf update -y
 sudo dnf install -y \
     python3.11 python3.11-devel python3-pip \
     gcc gcc-c++ git curl wget
+
+# Optional: if your distro provides newer versions, Python 3.12/3.13/3.14
+# can also be used with this project.
 ```
 
 ### 2.2 Deploy project files
@@ -74,7 +87,7 @@ sudo chown -R ragapp:ragapp /opt/confluence_rag
 cd /opt/confluence_rag
 
 # Create venv as the app user
-sudo -u ragapp python3.11 -m venv venv
+sudo -u ragapp python3 -m venv venv
 
 # Install dependencies
 sudo -u ragapp venv/bin/pip install --upgrade pip
@@ -108,11 +121,23 @@ CONFLUENCE_BASE_URL=http://192.168.10.50:8090
 # OR cloud:
 CONFLUENCE_BASE_URL=https://yourcompany.atlassian.net/wiki
 
+# ==========================================================================
+# AUTHENTICATION  -  choose ONE method (API token takes priority if both set)
+# ==========================================================================
+
+# Method 1: Username + Password  (Server / Data Center / Cloud)
 CONFLUENCE_USERNAME=john.doe@company.com
 CONFLUENCE_PASSWORD=your_password_here
 
+# Method 2: API Token  (recommended for Confluence Cloud)
+# Generate at: https://id.atlassian.com/manage-profile/security/api-tokens
+# Keep CONFLUENCE_USERNAME set; leave CONFLUENCE_PASSWORD empty or remove it.
+#CONFLUENCE_API_TOKEN=your_api_token_here
+
+# ==========================================================================
+
 # Comma-separated space keys (no spaces between)
-# Find in Confluence: Browse  ->  Space  ->  Space Settings  ->  Space Key
+# Find in Confluence: Browse -> Space -> Space Settings -> Space Key
 CONFLUENCE_SPACE_KEYS=ITES,HR,OPS
 
 # Gemini key from https://aistudio.google.com/
@@ -124,6 +149,11 @@ CHROMA_DB_PATH=/opt/confluence_rag/data/chroma_db
 # Reindex cron (UTC): default 2 AM daily
 REINDEX_CRON=0 2 * * *
 ```
+
+> **Which method should I use?**
+> - **Confluence Cloud** → use API Token (more secure, password auth is being deprecated)
+> - **Confluence Server / Data Center** → either works; password is simplest for AD/LDAP accounts
+> - The startup log confirms: `Confluence auth method: API Token (user: ...)` or `Username + Password`
 
 ### 3.2 Protect the .env file
 
