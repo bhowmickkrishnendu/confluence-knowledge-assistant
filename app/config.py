@@ -14,7 +14,7 @@ Authentication (choose ONE method – both are supported with automatic fallback
   Fallback order:  API Token  →  Username + Password
   At least one complete auth method must be supplied or startup will fail.
 """
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic import Field, model_validator
 from typing import List, Optional
 import os
@@ -22,15 +22,15 @@ import os
 
 class Settings(BaseSettings):
     # -- Confluence ------------------------------------------------------------
-    confluence_base_url: str = Field(..., env="CONFLUENCE_BASE_URL")
+    confluence_base_url: str = Field(..., validation_alias="CONFLUENCE_BASE_URL")
 
     # Auth Method 1: username + password  (either field may be empty if using token)
-    confluence_username: Optional[str] = Field(None, env="CONFLUENCE_USERNAME")
-    confluence_password: Optional[str] = Field(None, env="CONFLUENCE_PASSWORD")
+    confluence_username: Optional[str] = Field(None, validation_alias="CONFLUENCE_USERNAME")
+    confluence_password: Optional[str] = Field(None, validation_alias="CONFLUENCE_PASSWORD")
 
     # Auth Method 2: API Token  (set this instead of, or in addition to, password)
     # When set, it takes priority over CONFLUENCE_PASSWORD.
-    confluence_api_token: Optional[str] = Field(None, env="CONFLUENCE_API_TOKEN")
+    confluence_api_token: Optional[str] = Field(None, validation_alias="CONFLUENCE_API_TOKEN")
 
     @model_validator(mode="after")
     def _check_auth(self) -> "Settings":
@@ -55,8 +55,8 @@ class Settings(BaseSettings):
         return self.confluence_api_token or self.confluence_password or ""
 
     # Space keys come as a comma-separated string; we parse into a list
-    confluence_space_keys_raw: str = Field("", env="CONFLUENCE_SPACE_KEYS")
-    confluence_page_ids_raw: str   = Field("", env="CONFLUENCE_PAGE_IDS")
+    confluence_space_keys_raw: str = Field("", validation_alias="CONFLUENCE_SPACE_KEYS")
+    confluence_page_ids_raw: str   = Field("", validation_alias="CONFLUENCE_PAGE_IDS")
 
     @property
     def confluence_space_keys(self) -> List[str]:
@@ -69,16 +69,16 @@ class Settings(BaseSettings):
         return [i.strip() for i in raw.split(",") if i.strip()]
 
     # -- Gemini ----------------------------------------------------------------
-    gemini_api_key: str = Field(..., env="GEMINI_API_KEY")
+    gemini_api_key: str = Field(..., validation_alias="GEMINI_API_KEY")
 
     # -- Vector Store ----------------------------------------------------------
-    chroma_db_path: str  = Field("./data/chroma_db", env="CHROMA_DB_PATH")
-    embedding_model: str = Field("all-MiniLM-L6-v2", env="EMBEDDING_MODEL")
-    top_k_results: int   = Field(5, env="TOP_K_RESULTS")
-    chunk_size: int      = Field(800, env="CHUNK_SIZE")
-    chunk_overlap: int   = Field(100, env="CHUNK_OVERLAP")
+    chroma_db_path: str  = Field("./data/chroma_db", validation_alias="CHROMA_DB_PATH")
+    embedding_model: str = Field("all-MiniLM-L6-v2", validation_alias="EMBEDDING_MODEL")
+    top_k_results: int   = Field(5, validation_alias="TOP_K_RESULTS")
+    chunk_size: int      = Field(800, validation_alias="CHUNK_SIZE")
+    chunk_overlap: int   = Field(100, validation_alias="CHUNK_OVERLAP")
     # Local directory for caching transformer models (avoids re-downloading)
-    hf_cache_dir: str = Field("./model_cache", env="MODEL_CACHE_DIR")
+    hf_cache_dir: str = Field("./model_cache", validation_alias="MODEL_CACHE_DIR")
 
     # Backwards-compatible alias for older configs
     @property
@@ -86,20 +86,27 @@ class Settings(BaseSettings):
         return self.hf_cache_dir
 
     # -- Reindex ---------------------------------------------------------------
-    reindex_cron: str = Field("0 2 * * *", env="REINDEX_CRON")
+    reindex_cron: str = Field("0 2 * * *", validation_alias="REINDEX_CRON")
+
+    # -- PDF Attachments -------------------------------------------------------
+    # Set to False to skip PDF extraction entirely (e.g. in air-gapped envs)
+    confluence_index_pdf_attachments: bool = Field(True, validation_alias="CONFLUENCE_INDEX_PDF_ATTACHMENTS")
+    # PDFs larger than this limit are skipped to avoid excessive memory use
+    pdf_max_size_mb: int = Field(50, validation_alias="PDF_MAX_SIZE_MB")
 
     # -- API Server ------------------------------------------------------------
-    api_host: str = Field("0.0.0.0", env="API_HOST")
-    api_port: int = Field(8000, env="API_PORT")
+    api_host: str = Field("0.0.0.0", validation_alias="API_HOST")
+    api_port: int = Field(8000, validation_alias="API_PORT")
 
     # -- Logging ---------------------------------------------------------------
-    log_level: str = Field("INFO", env="LOG_LEVEL")
-    log_file: str  = Field("./logs/app.log", env="LOG_FILE")
+    log_level: str = Field("INFO", validation_alias="LOG_LEVEL")
+    log_file: str  = Field("./logs/app.log", validation_alias="LOG_FILE")
 
-    class Config:
-        env_file = ".env"
-        env_file_encoding = "utf-8"
-        extra = "ignore"
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
 
 
 # Singleton  -  import this everywhere

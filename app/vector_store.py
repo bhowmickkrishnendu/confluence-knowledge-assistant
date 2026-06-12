@@ -82,10 +82,11 @@ class VectorStore:
         # Configure HuggingFace / Transformers cache directories so models
         # can be loaded from a local cache (useful in air-gapped or restricted envs).
         model_cache = getattr(settings, 'model_cache_dir', './model_cache')
-        os.environ.setdefault('HF_HOME', os.path.abspath(model_cache))
-        # TRANSFORMERS_CACHE is deprecated in newer transformers; avoid setting
-        # it to prevent FutureWarning. Transformers will respect HF_HOME.
-        # os.environ.setdefault('TRANSFORMERS_CACHE', os.path.abspath(model_cache))
+        abs_cache = os.path.abspath(model_cache)
+        os.makedirs(abs_cache, exist_ok=True)
+        os.environ.setdefault('HF_HOME', abs_cache)
+        # sentence-transformers checks SENTENCE_TRANSFORMERS_HOME for its cache
+        os.environ.setdefault('SENTENCE_TRANSFORMERS_HOME', abs_cache)
 
         # Suppress the specific FutureWarning emitted by transformers about
         # TRANSFORMERS_CACHE deprecation to keep startup logs clean.
@@ -108,17 +109,17 @@ class VectorStore:
         # Import here so HF cache env vars are set first
         try:
             from sentence_transformers import SentenceTransformer
-            self._embedder = SentenceTransformer(model_name)
+            self._embedder = SentenceTransformer(model_name, cache_folder=abs_cache)
         except Exception as e:
             # If download fails (no internet / auth), try to load from local cache
             logger.warning(f"Failed to load model '{model_name}' from HuggingFace: {e}")
             # Look for a local cached folder under the HF_CACHE structure
             local_model_path = None
             try:
-                for entry in os.listdir(model_cache):
+                for entry in os.listdir(abs_cache):
                     # entries like models--sentence-transformers--all-MiniLM-L6-v2
                     if 'sentence-transformers' in entry and model_name.replace('-', '') in entry:
-                        candidate = os.path.join(model_cache, entry)
+                        candidate = os.path.join(abs_cache, entry)
                         if os.path.isdir(candidate):
                             local_model_path = candidate
                             break
@@ -128,12 +129,12 @@ class VectorStore:
             if local_model_path:
                 logger.info(f"Attempting to load local model from {local_model_path}")
                 from sentence_transformers import SentenceTransformer
-                self._embedder = SentenceTransformer(local_model_path)
+                self._embedder = SentenceTransformer(local_model_path, cache_folder=abs_cache)
             else:
                 # Re-raise with clearer guidance
                 raise RuntimeError(
                     f"Unable to load embedding model '{model_name}'. "
-                    "Ensure the model name is correct, or place a local cached model in '" + os.path.abspath(model_cache) + "'. "
+                    "Ensure the model name is correct, or place a local cached model in '" + abs_cache + "'. "
                     "If using private HuggingFace repositories, set up HF auth token."
                 )
 

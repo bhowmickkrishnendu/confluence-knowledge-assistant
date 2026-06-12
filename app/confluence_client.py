@@ -45,6 +45,8 @@ class PageRecord:
     last_modified: str                  # ISO-8601 timestamp
     ancestor_titles: List[str] = field(default_factory=list)  # breadcrumb
     labels:       List[str] = field(default_factory=list)
+    # Each entry: {"attachment_id", "filename", "text", "size_bytes"}
+    pdf_attachments: List[Dict[str, Any]] = field(default_factory=list)
 
 
 class ConfluenceClient:
@@ -175,14 +177,15 @@ class ConfluenceClient:
         ]
 
         return PageRecord(
-            page_id       = page_id,
-            title         = data.get("title", "Untitled"),
-            space_key     = space_key,
-            url           = self._page_url(page_id),
-            plain_text    = plain_text,
-            last_modified = last_modified,
+            page_id         = page_id,
+            title           = data.get("title", "Untitled"),
+            space_key       = space_key,
+            url             = self._page_url(page_id),
+            plain_text      = plain_text,
+            last_modified   = last_modified,
             ancestor_titles = ancestors,
-            labels        = labels,
+            labels          = labels,
+            pdf_attachments = self._fetch_pdf_attachments(page_id),
         )
 
     # -- SPACE CRAWLING --------------------------------------------------------
@@ -218,6 +221,156 @@ class ConfluenceClient:
 
         logger.info(f"Space {space_key}: found {len(ids)} pages total")
         return ids
+
+    # -- PDF ATTACHMENTS -------------------------------------------------------
+
+    def _fetch_pdf_attachments(self, page_id: str) -> List[Dict[str, Any]]:
+        """
+        Fetch all PDF attachments for a page, download each one,
+        and extract text using pdfplumber.
+
+        Returns a list of dicts:
+          {
+            "attachment_id": str,
+            "filename":      str,
+            "size_bytes":    int,
+            "text":          str,   # extracted plain text
+          }
+
+        Returns empty list when:
+          - PDF extraction is disabled (CONFLUENCE_INDEX_PDF_ATTACHMENTS=false)
+          - No PDF attachments exist on the page
+          - pdfplumber is not installed
+        """
+        if not settings.confluence_index_pdf_attachments:
+            return []
+
+        max_bytes = settings.pdf_max_size_mb * 1024 * 1024
+
+        try:
+            data = self._get(
+                f"/content/{page_id}/child/attachment",
+                {
+                    "mediaType": "application/pdf",
+                    "limit":     50,
+                    "expand":    "version",
+                },
+            )
+        except Exception as e:
+            logger.warning(f"Could not fetch attachments for page {page_id}: {e}")
+            return []
+
+        results = data.get("results", [])
+        if not results:
+            return []
+
+        pdf_records: List[Dict[str, Any]] = []
+
+        for att in results:
+            att_id   = att.get("id", "")
+            filename = att.get("title", "attachment.pdf")
+            # extensions is embedded in the title for Confluence Cloud
+            if not filename.lower().endswith(".pdf"):
+                continue
+
+            # Size check — some entries carry size in extensions metadata
+            size_bytes = (
+                att.get("extensions", {}).get("fileSize")
+                or att.get("metadata", {}).get("mediaType", 0)
+            )
+            if isinstance(size_bytes, int) and size_bytes > max_bytes:
+                logger.warning(
+                    f"Skipping '{filename}' ({size_bytes / 1024 / 1024:.1f} MB) "
+                    f"— exceeds PDF_MAX_SIZE_MB={settings.pdf_max_size_mb}"
+                )
+                continue
+
+            if not att_id:
+                logger.warning(f"No attachment ID for '{filename}' on page {page_id}")
+                continue
+
+            # Use the supported REST API v1 download endpoint.
+            # The legacy _links.download endpoint (/download/attachments/...) returns 401
+            # when using API Token auth on Confluence Cloud.
+            download_url = f"/rest/api/content/{page_id}/child/attachment/{att_id}/download"
+
+            # Download PDF bytes
+            pdf_bytes = self._download_attachment(download_url, filename)
+            if not pdf_bytes:
+                continue
+
+            # Size check on actual content (API size field may be missing)
+            if len(pdf_bytes) > max_bytes:
+                logger.warning(
+                    f"Skipping '{filename}' ({len(pdf_bytes) / 1024 / 1024:.1f} MB) "
+                    f"— exceeds PDF_MAX_SIZE_MB={settings.pdf_max_size_mb}"
+                )
+                continue
+
+            logger.info(
+                f"Fetched PDF attachment '{filename}' for page {page_id} "
+                f"({len(pdf_bytes):,} bytes)"
+            )
+
+            # Extract text
+            try:
+                from app.pdf_extractor import extract_text_from_pdf_bytes
+                pdf_text = extract_text_from_pdf_bytes(pdf_bytes, filename)
+            except ImportError:
+                logger.warning(
+                    "pdfplumber not installed — skipping PDF extraction. "
+                    "Run: pip install 'pdfplumber>=0.11.0,<1.0'"
+                )
+                return []
+
+            pdf_records.append({
+                "attachment_id": att_id,
+                "filename":      filename,
+                "size_bytes":    len(pdf_bytes),
+                "text":          pdf_text,
+            })
+
+            # Be polite to the Confluence server
+            time.sleep(0.2)
+
+        if pdf_records:
+            names = ", ".join(r["filename"] for r in pdf_records)
+            logger.info(
+                f"Page {page_id}: fetched {len(pdf_records)} PDF attachment(s): {names}"
+            )
+
+        return pdf_records
+
+    def _download_attachment(self, download_path: str, filename: str = "") -> bytes:
+        """
+        Download a Confluence attachment using the authenticated session.
+        `download_path` is the relative path from the Confluence REST API
+        _links.download field (e.g. '/download/attachments/...').
+        Returns raw bytes, or b'' on failure.
+        """
+        # The download path is relative; construct the full URL
+        if download_path.startswith("http"):
+            url = download_path
+        else:
+            url = self.base_url + download_path
+
+        retries = 3
+        for attempt in range(retries):
+            try:
+                resp = self.session.get(url, timeout=60, stream=True)
+                resp.raise_for_status()
+                content = resp.content
+                return content
+            except requests.exceptions.Timeout:
+                logger.warning(
+                    f"Timeout downloading '{filename}' (attempt {attempt+1}/{retries})"
+                )
+                time.sleep(2 ** attempt)
+            except Exception as e:
+                logger.warning(f"Failed to download attachment '{filename}': {e}")
+                return b""
+        logger.error(f"Gave up downloading '{filename}' after {retries} attempts")
+        return b""
 
     # -- PUBLIC INTERFACE ------------------------------------------------------
 

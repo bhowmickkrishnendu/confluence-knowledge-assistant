@@ -19,6 +19,11 @@ sentence-transformers>=3.0.1,<4.0
 # google-genai is the current SDK (replaces deprecated google-generativeai)
 google-genai>=1.0.0,<2.0
 
+# -- PDF Extraction ------------------------------------------------------------
+# Used to extract text from PDF attachments on Confluence pages
+# Text-based PDFs only; scanned-image PDFs require OCR (not included)
+pdfplumber>=0.11.0,<1.0
+
 # -- Web Framework -------------------------------------------------------------
 fastapi>=0.111.0,<1.0
 uvicorn[standard]>=0.30.1,<1.0
