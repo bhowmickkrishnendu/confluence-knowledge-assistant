@@ -571,8 +571,6 @@ docker run -d \
 Alternatively, manage your deployment easily using Docker Compose. Create a `docker-compose.yml` file in the root of the project:
 
 ```yaml
-version: '3.8'
-
 services:
   confluence-rag:
     build: .
@@ -582,6 +580,10 @@ services:
       - "8000:8000"
     env_file:
       - .env
+    environment:
+      - MODEL_CACHE_DIR=/app/model_cache
+      - CHROMA_DB_PATH=/app/data/chroma_db
+      - LOG_FILE=/app/logs/app.log
     volumes:
       - ./data:/app/data
       - ./logs:/app/logs

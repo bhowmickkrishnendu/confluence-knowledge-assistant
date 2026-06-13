@@ -7,7 +7,7 @@
 numpy>=1.26.4,<3.0
 
 # sqlite3 workaround for older Linux distros (not available/needed on Windows).
-pysqlite3-binary>=0.5.3; platform_system != "Windows"
+pysqlite3-binary>=0.5.3; platform_system == "Linux" and platform_machine == "x86_64"
 
 # Vector Store
 chromadb>=1.0.0,<2.0

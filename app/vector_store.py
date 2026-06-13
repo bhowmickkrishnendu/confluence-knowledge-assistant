@@ -164,12 +164,21 @@ class VectorStore:
             normalize_embeddings=True,   # unit vectors work better with cosine
         ).tolist()
 
-        self._collection.upsert(
-            ids        = ids,
-            embeddings = embeddings,
-            documents  = texts,
-            metadatas  = metadatas,
-        )
+        # ChromaDB has a maximum batch size limit (5461). We write in batches
+        # of 2000 to remain well within safe limits.
+        chroma_batch_size = 2000
+        for i in range(0, len(chunks), chroma_batch_size):
+            batch_ids = ids[i : i + chroma_batch_size]
+            batch_embeddings = embeddings[i : i + chroma_batch_size]
+            batch_texts = texts[i : i + chroma_batch_size]
+            batch_metadatas = metadatas[i : i + chroma_batch_size]
+            
+            self._collection.upsert(
+                ids        = batch_ids,
+                embeddings = batch_embeddings,
+                documents  = batch_texts,
+                metadatas  = batch_metadatas,
+            )
         logger.info(f"Upserted {len(chunks)} chunks into vector store")
         return len(chunks)
 
@@ -185,7 +194,10 @@ class VectorStore:
         )
         ids = results.get("ids", [])
         if ids:
-            self._collection.delete(ids=ids)
+            # Delete in batches to avoid hitting SQLite variable limit constraints
+            chroma_batch_size = 2000
+            for i in range(0, len(ids), chroma_batch_size):
+                self._collection.delete(ids=ids[i : i + chroma_batch_size])
             logger.info(f"Deleted {len(ids)} chunks for page {page_id}")
         return len(ids)
 
