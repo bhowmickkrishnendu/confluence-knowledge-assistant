@@ -134,7 +134,7 @@ class RAGEngine:
 
         # Configure Gemini using the current google.genai SDK
         self._client = genai.Client(api_key=settings.gemini_api_key)
-        self._model_name = "gemini-2.0-flash"
+        self._model_name = "gemini-3.5-flash"
         self._generate_config = types.GenerateContentConfig(
             system_instruction=SYSTEM_INSTRUCTION,
         )
