@@ -1,0 +1,32 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Environments
+.env
+.env.example
+.venv/
+venv/
+ENV/
+env/
+
+# Databases & local persistent storage
+data/
+logs/
+model_cache/
+
+# Git
+.git/
+.github/
+.gitignore
+
+# Tests and documentation
+tests/
+IMPLEMENTATION_NOTES.md
+README.md
+STUDY_NOTES.md
+
+# Docker
+Dockerfile
+.dockerignore

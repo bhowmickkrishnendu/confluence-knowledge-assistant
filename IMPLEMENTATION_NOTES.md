@@ -521,3 +521,99 @@ sudo journalctl -u confluence-rag -n 20
 | ChromaDB size | ~500 pages  ->  ~50 - 100 MB on disk |
 | Concurrent searches | uvicorn with 2 workers handles ~20 concurrent users |
 | Password rotation | Update .env and restart: `systemctl restart confluence-rag` |
+
+---
+
+## Part 13: Containerized Deployment (Docker)
+
+Docker allows running the Confluence RAG service inside a lightweight container, packaging the correct OS dependencies, Python runtime, and pre-cached machine learning models without manual installation.
+
+### 13.1 Build the Docker Image
+
+Build the Docker image using the provided `Dockerfile`. This will also download and cache the sentence-transformers model inside the image.
+
+```bash
+cd /opt/confluence_rag
+
+# Build and tag the image
+docker build -t confluence-rag:latest .
+```
+
+### 13.2 Configure Host Directory Permissions
+
+The Docker container runs as a non-root system user (`ragapp` with UID/GID `10001`) for security hardening. Before running the container with volume mounts, create the directories on the host and ensure they are writable by UID `10001`:
+
+```bash
+# Create local data and log directories on host
+mkdir -p ./data ./logs
+
+# Change ownership of these directories to the container user's GID/UID
+sudo chown -R 10001:10001 ./data ./logs
+```
+
+### 13.3 Run the Container
+
+Run the container using `docker run`, mounting the local volumes and passing the `.env` file:
+
+```bash
+docker run -d \
+  --name confluence-rag \
+  -p 8000:8000 \
+  --env-file .env \
+  -v "$(pwd)/data:/app/data" \
+  -v "$(pwd)/logs:/app/logs" \
+  --restart unless-stopped \
+  confluence-rag:latest
+```
+
+### 13.4 Running with Docker Compose (Recommended)
+
+Alternatively, manage your deployment easily using Docker Compose. Create a `docker-compose.yml` file in the root of the project:
+
+```yaml
+version: '3.8'
+
+services:
+  confluence-rag:
+    build: .
+    image: confluence-rag:latest
+    container_name: confluence-rag
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+    restart: unless-stopped
+```
+
+Ensure permissions on host `./data` and `./logs` directories are set (see Step 13.2) and launch using:
+
+```bash
+# Start container in background
+docker compose up -d
+
+# Watch container logs
+docker compose logs -f
+```
+
+### 13.5 Container Management and Monitoring
+
+```bash
+# Check running status and health (monitored via the /health endpoint check)
+docker ps
+
+# Watch log outputs
+docker logs -f confluence-rag
+
+# Stop the container
+docker stop confluence-rag
+
+# Start it back up
+docker start confluence-rag
+
+# Remove container
+docker rm -f confluence-rag
+```
+
