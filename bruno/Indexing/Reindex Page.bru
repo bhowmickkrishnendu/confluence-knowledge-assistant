@@ -1,0 +1,20 @@
+meta {
+  name: Reindex Page
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{baseUrl}}/index/page/{{page_id}}
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+docs {
+  Re-index a single Confluence page by ID (set `page_id` in the environment).
+  Use right after editing an important page.
+}

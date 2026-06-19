@@ -1,0 +1,23 @@
+meta {
+  name: Summary
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/analytics/summary?days=30
+  body: none
+  auth: bearer
+}
+
+params:query {
+  days: 30
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+docs {
+  Totals + success rate over the last N days (default 30).
+}

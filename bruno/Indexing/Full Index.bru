@@ -1,0 +1,20 @@
+meta {
+  name: Full Index
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{baseUrl}}/index/full
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+docs {
+  Crawl + index ALL configured Confluence spaces (runs in background).
+  WARNING: clears the existing index first. Poll Status for progress.
+}

@@ -1,0 +1,37 @@
+meta {
+  name: Login
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{baseUrl}}/auth/login
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "email": "{{email}}",
+    "password": "{{password}}"
+  }
+}
+
+script:post-response {
+  // Auto-store the access token for all other requests in this environment.
+  if (res.getStatus() === 200 && res.getBody() && res.getBody().access_token) {
+    bru.setEnvVar("token", res.getBody().access_token);
+  }
+}
+
+docs {
+  Exchange a Supabase email + password for an access token.
+  On success the token is saved to the `token` environment variable, so every
+  other request (which uses `Authorization: Bearer {{token}}`) just works.
+
+  There is no public sign-up; users are created in the Supabase dashboard.
+}

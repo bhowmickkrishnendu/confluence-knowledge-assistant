@@ -148,6 +148,17 @@ CHROMA_DB_PATH=/opt/confluence_rag/data/chroma_db
 
 # Reindex cron (UTC): default 2 AM daily
 REINDEX_CRON=0 2 * * *
+
+# ==========================================================================
+# SUPABASE  -  auth (login) + DB for feedback, conversation memory, analytics
+# Settings -> API in your Supabase project. See Part 14 for full setup.
+# ==========================================================================
+SUPABASE_URL=https://your-project.supabase.co
+SUPABASE_ANON_KEY=your_supabase_anon_key
+SUPABASE_SERVICE_ROLE_KEY=your_supabase_service_role_key   # keep secret
+SUPABASE_JWT_SECRET=your_supabase_jwt_secret
+AUTH_ENABLED=true                     # false = run fully open (no login)
+CONVERSATION_HISTORY_TURNS=6
 ```
 
 > **Which method should I use?**
@@ -189,18 +200,27 @@ sudo -u ragapp bash -c "
 In another terminal:
 
 ```bash
-# Health check
+# Health check (never requires auth)
 curl http://localhost:8000/health
 
+# NOTE: with AUTH_ENABLED=true, every endpoint below except /health needs a
+# Bearer token. Either log in first (see Part 14) and export the token:
+#   TOKEN=$(curl -s -X POST http://localhost:8000/auth/login \
+#     -H "Content-Type: application/json" \
+#     -d '{"email":"you@company.com","password":"..."}' | python3 -c 'import sys,json;print(json.load(sys.stdin)["access_token"])')
+# ...then add  -H "Authorization: Bearer $TOKEN"  to each call below.
+# Or, for quick local testing only, set AUTH_ENABLED=false in .env.
+
 # Check status (no pages indexed yet)
-curl http://localhost:8000/status
+curl -H "Authorization: Bearer $TOKEN" http://localhost:8000/status
 
 # Trigger first full index (takes a few minutes depending on page count)
-curl -X POST http://localhost:8000/index/full
+curl -X POST -H "Authorization: Bearer $TOKEN" http://localhost:8000/index/full
 
 # Watch the logs in the first terminal to see progress
 # Then test a search
 curl -X POST http://localhost:8000/search \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"question": "How do I request access to the HR portal?"}'
 ```
@@ -381,16 +401,27 @@ Response:
 
 ## Part 9: How Your UI Will Integrate
 
-Your UI team only needs to call one endpoint:
+The UI flow is: **log in once → call `/search` with the token → optionally
+collect feedback**. Full auth/feedback/analytics details are in Part 14.
 
-### POST /search
+### Step 1 - log in (once per session)
 
-**Request:**
+```
+POST /auth/login   { "email": "...", "password": "..." }
+-> { "access_token": "ey...", "refresh_token": "...", "expires_at": ... }
+```
+Store `access_token` and send it as `Authorization: Bearer <token>` on every
+subsequent call.
+
+### Step 2 - POST /search
+
+**Request** (add `Authorization: Bearer <token>`):
 ```json
 {
   "question": "How do I request access to the ITES ticketing system?",
   "top_k": 5,
-  "space_key": "ITES"
+  "space_key": "ITES",
+  "conversation_id": null
 }
 ```
 
@@ -413,18 +444,26 @@ Your UI team only needs to call one endpoint:
     }
   ],
   "chunks_used": 3,
-  "total_chunks_found": 3
+  "total_chunks_found": 3,
+  "conversation_id": "0e7b...c1",
+  "message_id": "9a44...f2"
 }
 ```
 
 **Your UI should display:**
 - `answer` as the main response text
 - `sources` as clickable links  -  "Read more in: [title]"
+- 👍 / 👎 buttons that POST the `message_id` to `/feedback`
+
+**Conversation memory:** store the returned `conversation_id` and pass it back on
+the next `/search` to keep context for follow-up questions. Omit it (or send
+`null`) to start a fresh thread.
 
 **Optional parameters:**
 - `space_key`: restrict to one Confluence space (useful if you have ITES, HR, OPS spaces)
 - `top_k`: how many source chunks to retrieve (default 5, max 20)
 - `min_score`: minimum relevance threshold (0 - 1, default 0.25)
+- `conversation_id`: continue an existing conversation thread
 
 ---
 
@@ -618,4 +657,143 @@ docker start confluence-rag
 # Remove container
 docker rm -f confluence-rag
 ```
+
+---
+
+## Part 14: Authentication, Feedback & Analytics (Supabase)
+
+Supabase provides the **login** layer and the **Postgres database** behind three
+features added on top of the core RAG engine:
+
+| Feature | What it does | Storage |
+|---------|--------------|---------|
+| Auth (login only) | Bearer-token protection on every endpoint except `/health` | `auth.users` (Supabase) |
+| Conversation memory | Carries prior turns as context for follow-up questions | `conversations`, `messages` |
+| Feedback loop | 👍/👎 ratings + optional corrections | `feedback` |
+| Query analytics | Top topics, failed searches, knowledge gaps | `query_logs` |
+
+> There is **no public sign-up** - users are created by an admin in the Supabase
+> dashboard. The app only ever *logs in* existing users.
+
+### 14.1 One-time Supabase setup
+
+1. Create a project at https://supabase.com.
+2. Open **SQL Editor**, paste the contents of `supabase/schema.sql` from this
+   repo, and run it. This creates `conversations`, `messages`, `feedback`,
+   `query_logs` (with indexes + Row Level Security).
+3. Copy these into `.env` (from **Settings → API**):
+   - `SUPABASE_URL`
+   - `SUPABASE_ANON_KEY` (public; used only for login)
+   - `SUPABASE_SERVICE_ROLE_KEY` (**secret**; backend DB access, bypasses RLS)
+   - `SUPABASE_JWT_SECRET` (**Settings → API → JWT Settings**; verifies tokens)
+4. Set `AUTH_ENABLED=true`.
+5. Create users in **Authentication → Users → Add user** (set "Auto Confirm").
+
+> The backend connects with the **service-role key**, so it bypasses RLS. The
+> RLS policies in `schema.sql` only matter if a future frontend queries Supabase
+> directly with a user token.
+
+### 14.2 How auth is enforced
+
+- `POST /auth/login` exchanges email+password for a Supabase session via the
+  anon client and returns `access_token` / `refresh_token`.
+- Every protected route depends on `get_current_user`, which verifies the
+  access-token JWT **locally** (HS256 against `SUPABASE_JWT_SECRET`) - no network
+  round-trip per request.
+- Tokens expire (default 1 hour). Clients re-login or use the `refresh_token`
+  against Supabase's `/auth/v1/token?grant_type=refresh_token` endpoint.
+- `AUTH_ENABLED=false` disables all of this (requests run as an anonymous user);
+  use only for local dev or air-gapped deployments without Supabase.
+
+### 14.3 Login
+
+```bash
+curl -X POST http://your-vm-ip:8000/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"email":"user@company.com","password":"••••••"}'
+# -> { "access_token": "ey...", "refresh_token": "...", "expires_at": 1750000000, ... }
+
+# Reuse the token on every other call:
+export TOKEN="ey..."
+curl -H "Authorization: Bearer $TOKEN" http://your-vm-ip:8000/status
+```
+
+### 14.4 Feedback loop
+
+After a `/search`, rate the answer using the returned `message_id`:
+
+```bash
+curl -X POST http://your-vm-ip:8000/feedback \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"message_id":"9a44...f2","rating":"down","correction":"The correct VPN client is GlobalProtect, not AnyConnect."}'
+# -> { "id": "...", "status": "recorded" }
+```
+
+Ratings and corrections are stored in the `feedback` table for future retrieval
+tuning. (Corrections are **persisted only** at this stage - they are not yet
+injected into live retrieval.)
+
+To review collected feedback, query Supabase directly, e.g. in the SQL editor:
+
+```sql
+select f.rating, f.correction, m.content as answer, f.created_at
+from feedback f join messages m on m.id = f.message_id
+order by f.created_at desc;
+```
+
+### 14.5 Conversation memory
+
+`/search` returns a `conversation_id`. Pass it back to continue the thread; the
+last `CONVERSATION_HISTORY_TURNS` (default 6) messages are fed to the model as
+context so follow-ups resolve.
+
+```bash
+# First question - starts a new conversation
+CID=$(curl -s -X POST http://your-vm-ip:8000/search \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"question":"How do I request VPN access?"}' \
+  | python3 -c 'import sys,json;print(json.load(sys.stdin)["conversation_id"])')
+
+# Follow-up - reuses the context ("for contractors?")
+curl -X POST http://your-vm-ip:8000/search \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d "{\"question\":\"And for contractors?\",\"conversation_id\":\"$CID\"}"
+
+# Review a thread
+curl -H "Authorization: Bearer $TOKEN" http://your-vm-ip:8000/conversations
+curl -H "Authorization: Bearer $TOKEN" http://your-vm-ip:8000/conversations/$CID
+```
+
+### 14.6 Query analytics
+
+Every `/search` is logged to `query_logs` (question, answered yes/no, scores,
+space). The analytics endpoints aggregate it over a `?days=N` window:
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" "http://your-vm-ip:8000/analytics/summary?days=30"
+curl -H "Authorization: Bearer $TOKEN" "http://your-vm-ip:8000/analytics/top-topics?days=30&limit=20"
+curl -H "Authorization: Bearer $TOKEN" "http://your-vm-ip:8000/analytics/failed-searches?days=30"
+curl -H "Authorization: Bearer $TOKEN" "http://your-vm-ip:8000/analytics/missing-knowledge?days=30"
+```
+
+- **summary** - total queries, answered, failed, success rate
+- **top-topics** - most-frequently asked questions (most-searched topics)
+- **failed-searches** - questions that returned no grounded answer
+- **missing-knowledge** - questions asked but *never* successfully answered (the
+  clearest signal of documentation gaps to fill in Confluence)
+
+> Analytics aggregate in-process over the most recent rows (capped at 10,000 per
+> window). For very high volume, move aggregation into SQL views/functions.
+
+### 14.7 Operational notes
+
+- **Secrets:** `SUPABASE_SERVICE_ROLE_KEY` and `SUPABASE_JWT_SECRET` are highly
+  sensitive - they live only in `.env` (chmod 600, see Part 3.2), never in git.
+- **Degraded mode:** if Supabase env vars are unset, search still works; login,
+  memory, feedback and analytics are simply disabled (logged at startup).
+- **New dependencies:** `supabase` and `PyJWT` (already in `requirements.txt`) -
+  run `pip install -r requirements.txt` after pulling this change.
+- **Startup check:** the log prints whether Supabase is configured and warns if
+  `AUTH_ENABLED=true` but `SUPABASE_JWT_SECRET` is missing (which would reject
+  all requests).
 

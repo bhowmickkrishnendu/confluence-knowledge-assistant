@@ -1,0 +1,20 @@
+meta {
+  name: Incremental Index
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{baseUrl}}/index/incremental
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+docs {
+  Re-index only pages modified since the last run (runs in background).
+  Falls back to a full index if nothing has been indexed yet.
+}

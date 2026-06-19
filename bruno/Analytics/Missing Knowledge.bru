@@ -1,0 +1,25 @@
+meta {
+  name: Missing Knowledge
+  type: http
+  seq: 4
+}
+
+get {
+  url: {{baseUrl}}/analytics/missing-knowledge?days=30&limit=20
+  body: none
+  auth: bearer
+}
+
+params:query {
+  days: 30
+  limit: 20
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+docs {
+  Knowledge gaps: questions asked but never successfully answered - the clearest
+  signal of documentation to add in Confluence.
+}

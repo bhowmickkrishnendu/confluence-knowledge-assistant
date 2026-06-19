@@ -1,0 +1,37 @@
+meta {
+  name: 02 Search Follow-up
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{baseUrl}}/search
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "question": "And for contractors?",
+    "conversation_id": "{{conversation_id}}"
+  }
+}
+
+script:post-response {
+  const b = res.getBody();
+  if (b && b.message_id) bru.setEnvVar("message_id", b.message_id);
+}
+
+docs {
+  Follow-up question on the same thread. Reuses `conversation_id` from
+  "01 Search" so the model has the prior turns as context (conversation memory).
+  Run "01 Search" first.
+}

@@ -1,0 +1,9 @@
+{
+  "version": "1",
+  "name": "Confluence RAG API",
+  "type": "collection",
+  "ignore": [
+    "node_modules",
+    ".git"
+  ]
+}

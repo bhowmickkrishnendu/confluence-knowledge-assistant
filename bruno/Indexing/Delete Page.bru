@@ -1,0 +1,20 @@
+meta {
+  name: Delete Page
+  type: http
+  seq: 6
+}
+
+delete {
+  url: {{baseUrl}}/index/page/{{page_id}}
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+docs {
+  Remove a page from the index (e.g. after it was deleted in Confluence).
+  Does NOT delete the page from Confluence. Set `page_id` in the environment.
+}

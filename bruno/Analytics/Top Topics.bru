@@ -1,0 +1,25 @@
+meta {
+  name: Top Topics
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{baseUrl}}/analytics/top-topics?days=30&limit=20
+  body: none
+  auth: bearer
+}
+
+params:query {
+  days: 30
+  limit: 20
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+docs {
+  Most-frequently asked questions (most-searched topics), with answered/failed
+  tallies per question.
+}
