@@ -76,6 +76,21 @@ async def lifespan(app: FastAPI):
     os.makedirs("./data", exist_ok=True)
     os.makedirs("./logs", exist_ok=True)
 
+    # Auth / persistence configuration sanity checks
+    if settings.supabase_configured:
+        logger.info("Supabase configured - auth, conversation memory, feedback and analytics enabled")
+    else:
+        logger.warning(
+            "Supabase NOT configured - login, conversation memory, feedback and "
+            "analytics are disabled (search still works)"
+        )
+    if settings.auth_enabled and not settings.supabase_jwt_secret:
+        logger.error(
+            "AUTH_ENABLED is true but SUPABASE_JWT_SECRET is not set - protected "
+            "endpoints will reject all requests. Set SUPABASE_JWT_SECRET or "
+            "AUTH_ENABLED=false."
+        )
+
     # Initialise vector store (loads existing index from disk)
     vs = VectorStore()
     logger.info(f"Vector store loaded - {vs.count()} chunks currently indexed")

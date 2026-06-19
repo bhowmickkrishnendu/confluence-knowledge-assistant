@@ -16,6 +16,10 @@ Python compatibility: 3.11 to 3.14.
 - **Hybrid search** — combines vector (semantic) search with BM25 keyword search, fused via Reciprocal Rank Fusion (RRF), so both meaning-based and exact-term queries are well served
 - When a user asks a question: finds the most relevant chunks, sends them to Gemini, returns a grounded answer + Confluence URLs
 - Automatically re-indexes new/updated pages on a nightly cron schedule
+- **Login via Supabase** (Bearer JWT; login only, no public sign-up) protecting every endpoint except `/health`
+- **Conversation memory** — prior turns are carried as context so follow-up questions resolve
+- **Feedback loop** — 👍/👎 ratings with optional corrections, stored for future retrieval tuning
+- **Query analytics** — most-searched topics, failed searches, and missing-knowledge areas via JSON endpoints
 
 ---
 
@@ -60,7 +64,13 @@ confluence_rag/
 |   ├-- rag_engine.py           <-  retrieval + Gemini generation
 |   ├-- indexer.py              <-  full + incremental index management
 |   ├-- scheduler.py            <-  APScheduler cron job
+|   ├-- supabase_client.py      <-  Supabase client factories (auth + DB)
+|   ├-- auth.py                 <-  Supabase login + JWT auth dependency
+|   ├-- store.py                <-  conversations, feedback, query analytics
 |   --- api.py                  <-  all FastAPI routes
+|
+├-- supabase/
+|   --- schema.sql              <-  DB tables + indexes + RLS (run once)
 |
 ├-- scripts/
 |   ├-- initial_setup.sh        <-  RHEL 9 first-time setup + systemd service
@@ -158,18 +168,94 @@ curl -X POST http://localhost:8000/search \
 
 ## API Reference
 
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/health` | Liveness probe |
-| GET | `/status` | Index stats + scheduler info |
-| POST | `/search` | Ask a question (main endpoint your UI calls) |
-| POST | `/index/full` | Crawl + index all pages (background) |
-| POST | `/index/incremental` | Re-index only changed pages (background) |
-| POST | `/index/page/{page_id}` | Re-index one specific page |
-| GET | `/index/pages` | List all indexed pages |
-| DELETE | `/index/page/{page_id}` | Remove a page from index |
+All endpoints except `/health` and `/auth/login` require `Authorization: Bearer <token>`
+when `AUTH_ENABLED=true`.
+
+| Method | Endpoint | Auth | Description |
+|--------|----------|------|-------------|
+| GET | `/health` | no | Liveness probe |
+| POST | `/auth/login` | no | Exchange email+password for an access token |
+| GET | `/status` | yes | Index stats + scheduler info |
+| POST | `/search` | yes | Ask a question (conversation-aware; returns `conversation_id` + `message_id`) |
+| POST | `/feedback` | yes | 👍/👎 a message (`message_id`, `rating`, optional `correction`) |
+| GET | `/conversations` | yes | List the caller's conversations |
+| GET | `/conversations/{id}` | yes | Full message history of a conversation |
+| GET | `/analytics/summary` | yes | Totals + success rate (`?days=30`) |
+| GET | `/analytics/top-topics` | yes | Most-searched questions |
+| GET | `/analytics/failed-searches` | yes | Questions that returned no answer |
+| GET | `/analytics/missing-knowledge` | yes | Topics never successfully answered |
+| POST | `/index/full` | yes | Crawl + index all pages (background) |
+| POST | `/index/incremental` | yes | Re-index only changed pages (background) |
+| POST | `/index/page/{page_id}` | yes | Re-index one specific page |
+| GET | `/index/pages` | yes | List all indexed pages |
+| DELETE | `/index/page/{page_id}` | yes | Remove a page from index |
 
 Full interactive docs: http://your-server:8000/docs
+
+---
+
+## Authentication & Persistence (Supabase)
+
+Supabase provides both the **auth** (login) and the **Postgres database** behind
+conversation memory, the feedback loop, and query analytics.
+
+### Setup
+
+1. Create a Supabase project, then run [`supabase/schema.sql`](supabase/schema.sql)
+   in the SQL editor to create the `conversations`, `messages`, `feedback`, and
+   `query_logs` tables (with indexes + RLS).
+2. Copy the keys from **Settings → API** into `.env`:
+   ```bash
+   SUPABASE_URL=https://your-project.supabase.co
+   SUPABASE_ANON_KEY=...              # login only
+   SUPABASE_SERVICE_ROLE_KEY=...      # backend DB access (keep secret)
+   SUPABASE_JWT_SECRET=...            # verifies access tokens locally
+   AUTH_ENABLED=true
+   ```
+3. Create users in **Authentication → Users** (login only — the API exposes no
+   public sign-up).
+
+### Logging in
+
+```bash
+# Get a token
+curl -X POST http://localhost:8000/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"email":"user@company.com","password":"..."}'
+# -> { "access_token": "ey...", "refresh_token": "...", ... }
+
+# Use it on every other call
+curl -X POST http://localhost:8000/search \
+  -H "Authorization: Bearer ey..." \
+  -H "Content-Type: application/json" \
+  -d '{"question":"How do I request VPN access?"}'
+```
+
+### Conversation memory
+
+`/search` returns a `conversation_id`. Pass it back on the next `/search` to
+continue the thread — the last `CONVERSATION_HISTORY_TURNS` messages are fed to
+the model as context, so follow-up questions resolve against the prior exchange.
+
+### Feedback loop
+
+```bash
+curl -X POST http://localhost:8000/feedback \
+  -H "Authorization: Bearer ey..." -H "Content-Type: application/json" \
+  -d '{"message_id":"<assistant message_id from /search>","rating":"down","correction":"The correct VPN client is GlobalProtect."}'
+```
+Ratings and corrections are stored in the `feedback` table for future retrieval
+tuning (corrections are persisted now, not yet used live in retrieval).
+
+### Analytics
+
+The `/analytics/*` endpoints aggregate `query_logs`:
+- **top-topics** — most-frequently asked questions
+- **failed-searches** — questions that returned no grounded answer
+- **missing-knowledge** — questions asked but *never* successfully answered (gaps)
+
+> Without Supabase configured, search still works; login, memory, feedback, and
+> analytics are disabled. Set `AUTH_ENABLED=false` to run fully open (e.g. local dev).
 
 ---
 

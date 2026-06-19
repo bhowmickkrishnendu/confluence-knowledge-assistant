@@ -95,6 +95,26 @@ class Settings(BaseSettings):
     def model_cache_dir(self) -> str:
         return self.hf_cache_dir
 
+    # -- Supabase (Auth + DB) --------------------------------------------------
+    # Login, conversation memory, feedback and analytics are persisted in
+    # Supabase. All are optional - if these are unset the app still serves
+    # search, just without persistence (and with AUTH_ENABLED=false).
+    supabase_url: Optional[str]               = Field(None, validation_alias="SUPABASE_URL")
+    supabase_anon_key: Optional[str]          = Field(None, validation_alias="SUPABASE_ANON_KEY")
+    supabase_service_role_key: Optional[str]  = Field(None, validation_alias="SUPABASE_SERVICE_ROLE_KEY")
+    supabase_jwt_secret: Optional[str]        = Field(None, validation_alias="SUPABASE_JWT_SECRET")
+
+    # Require a valid Supabase login (Bearer JWT) on all endpoints except /health.
+    auth_enabled: bool = Field(True, validation_alias="AUTH_ENABLED")
+
+    # Prior conversation turns included as context for follow-up questions.
+    conversation_history_turns: int = Field(6, validation_alias="CONVERSATION_HISTORY_TURNS")
+
+    @property
+    def supabase_configured(self) -> bool:
+        """True when backend DB access (service role) is available."""
+        return bool(self.supabase_url and self.supabase_service_role_key)
+
     # -- Reindex ---------------------------------------------------------------
     reindex_cron: str = Field("0 2 * * *", validation_alias="REINDEX_CRON")
 

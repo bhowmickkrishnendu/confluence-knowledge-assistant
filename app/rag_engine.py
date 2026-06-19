@@ -42,10 +42,16 @@ Rules you must follow:
 6. If the question is ambiguous, answer for the most likely ITES interpretation.
 """
 
-def _build_prompt(query: str, hits: List[Dict[str, Any]]) -> str:
+def _build_prompt(
+    query: str,
+    hits: List[Dict[str, Any]],
+    history: Optional[List[Dict[str, Any]]] = None,
+) -> str:
     """
     Build the RAG prompt from retrieved chunks.
     Each chunk is labelled with its source title so Gemini can attribute.
+    Recent conversation turns (if any) are included so follow-up questions
+    like "what about for contractors?" resolve against the prior exchange.
     """
     context_sections = []
     for i, hit in enumerate(hits, 1):
@@ -59,10 +65,23 @@ def _build_prompt(query: str, hits: List[Dict[str, Any]]) -> str:
 
     context_block = "\n\n".join(context_sections)
 
+    history_block = ""
+    if history:
+        turns = []
+        for m in history:
+            speaker = "User" if m.get("role") == "user" else "Assistant"
+            turns.append(f"{speaker}: {m.get('content', '')}")
+        history_block = (
+            "Recent conversation (for context on follow-up questions only; "
+            "do not treat as documentation):\n"
+            + "\n".join(turns)
+            + "\n\n"
+        )
+
     return f"""Using ONLY the context sections below, answer the question.
 If the answer is not in the context, say "I could not find this in the documentation."
 
-{context_block}
+{history_block}{context_block}
 
 ---
 Question: {query}
@@ -146,6 +165,7 @@ class RAGEngine:
         top_k:       int = None,
         space_key:   Optional[str] = None,
         min_score:   float = None,
+        history:     Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """
         Main query method.
@@ -208,7 +228,7 @@ class RAGEngine:
             if found:
                 found_in_context = True
 
-        prompt = _build_prompt(question, redacted_hits)
+        prompt = _build_prompt(question, redacted_hits, history=history)
 
         # -- STEP 3: Call Gemini -----------------------------------------------
         try:
