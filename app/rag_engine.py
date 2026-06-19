@@ -180,8 +180,10 @@ class RAGEngine:
         k = top_k or settings.top_k_results
         hits = self._vs.search(question, top_k=k, space_key=space_key)
 
-        # Filter by relevance threshold
-        hits = [h for h in hits if h["score"] >= threshold]
+        # Filter by relevance threshold. Keep strong keyword matches even if
+        # their semantic similarity is below the threshold - that exact-term
+        # recall is the whole point of hybrid search.
+        hits = [h for h in hits if h["score"] >= threshold or h.get("keyword_match")]
 
         if not hits:
             return {

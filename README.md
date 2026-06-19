@@ -13,6 +13,7 @@ Python compatibility: 3.11 to 3.14.
 - Breaks pages into overlapping text chunks
 - Embeds chunks locally using `all-MiniLM-L6-v2` (no API cost)
 - Stores vectors in ChromaDB on disk (survives restarts)
+- **Hybrid search** — combines vector (semantic) search with BM25 keyword search, fused via Reciprocal Rank Fusion (RRF), so both meaning-based and exact-term queries are well served
 - When a user asks a question: finds the most relevant chunks, sends them to Gemini, returns a grounded answer + Confluence URLs
 - Automatically re-indexes new/updated pages on a nightly cron schedule
 
@@ -25,8 +26,11 @@ User Question
      |
 FastAPI /search
      |
-VectorStore.search()           <-  ChromaDB on disk (cosine similarity)
-     |                           Embeddings via sentence-transformers (CPU)
+VectorStore.search()           <-  Hybrid retrieval (configurable):
+     |                              • Vector search  - ChromaDB cosine similarity
+     |                                                 (sentence-transformers, CPU)
+     |                              • Keyword search - BM25 over the same chunks
+     |                              • Fused with Reciprocal Rank Fusion (RRF)
 Top-K relevant chunks
      |
 RAGEngine.query()              <-  Builds prompt with chunks as context
@@ -52,7 +56,7 @@ confluence_rag/
 |   ├-- logger.py               <-  loguru setup
 |   ├-- confluence_client.py    <-  Confluence REST API crawler
 |   ├-- chunker.py              <-  text chunking logic
-|   ├-- vector_store.py         <-  ChromaDB wrapper
+|   ├-- vector_store.py         <-  ChromaDB wrapper + BM25 hybrid search
 |   ├-- rag_engine.py           <-  retrieval + Gemini generation
 |   ├-- indexer.py              <-  full + incremental index management
 |   ├-- scheduler.py            <-  APScheduler cron job
@@ -166,6 +170,37 @@ curl -X POST http://localhost:8000/search \
 | DELETE | `/index/page/{page_id}` | Remove a page from index |
 
 Full interactive docs: http://your-server:8000/docs
+
+---
+
+## Hybrid Search
+
+Retrieval combines two complementary signals and fuses their rankings with
+**Reciprocal Rank Fusion (RRF)**:
+
+- **Vector (semantic) search** — finds chunks that *mean* the same thing as the
+  question, even with different wording (`all-MiniLM-L6-v2` + ChromaDB cosine).
+- **Keyword (BM25) search** — finds chunks containing the exact terms, which
+  matters for rare/precise tokens like error codes, product names, or acronyms.
+
+RRF score for a chunk = `sum( 1 / (rrf_k + rank) )` over each ranked list it
+appears in. The BM25 index is built in memory from the documents already stored
+in ChromaDB and rebuilt automatically whenever the corpus changes (index /
+re-index / delete), so it never drifts out of sync.
+
+Returned `score` is always a real 0–1 cosine similarity (RRF only decides
+ordering), so relevance percentages and thresholds remain meaningful.
+
+**Tuning (all optional, set in `.env`):**
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `HYBRID_SEARCH_ENABLED` | `true` | Set `false` to fall back to pure vector search |
+| `HYBRID_RRF_K` | `60` | RRF constant; larger = flatter weighting across ranks |
+| `HYBRID_FETCH_K` | `20` | Candidates pulled from *each* retriever before fusing |
+
+> If the `rank-bm25` package is unavailable at runtime, the app logs a warning
+> and automatically degrades to vector-only search — it never fails to start.
 
 ---
 

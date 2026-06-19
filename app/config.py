@@ -77,6 +77,16 @@ class Settings(BaseSettings):
     top_k_results: int   = Field(5, validation_alias="TOP_K_RESULTS")
     chunk_size: int      = Field(800, validation_alias="CHUNK_SIZE")
     chunk_overlap: int   = Field(100, validation_alias="CHUNK_OVERLAP")
+
+    # -- Hybrid Search ---------------------------------------------------------
+    # Combine vector (semantic) search with BM25 keyword search and fuse the
+    # two rankings with Reciprocal Rank Fusion (RRF). Disable to fall back to
+    # pure vector search.
+    hybrid_search_enabled: bool = Field(True, validation_alias="HYBRID_SEARCH_ENABLED")
+    # RRF constant: larger = flatter weighting across ranks. 60 is the common default.
+    hybrid_rrf_k: int = Field(60, validation_alias="HYBRID_RRF_K")
+    # How many candidates to pull from EACH retriever before fusing/truncating.
+    hybrid_fetch_k: int = Field(20, validation_alias="HYBRID_FETCH_K")
     # Local directory for caching transformer models (avoids re-downloading)
     hf_cache_dir: str = Field("./model_cache", validation_alias="MODEL_CACHE_DIR")
 

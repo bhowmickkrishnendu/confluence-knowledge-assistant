@@ -15,6 +15,9 @@ chromadb>=1.0.0,<2.0
 # Embeddings (runs locally on CPU, no API cost)
 sentence-transformers>=3.0.1,<4.0
 
+# Keyword / lexical search for hybrid retrieval (pure-Python, CPU only)
+rank-bm25>=0.2.2,<1.0
+
 # -- LLM -----------------------------------------------------------------------
 # google-genai is the current SDK (replaces deprecated google-generativeai)
 google-genai>=1.0.0,<2.0
