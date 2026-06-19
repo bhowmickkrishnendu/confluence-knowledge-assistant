@@ -12,6 +12,9 @@ os.environ.setdefault("CONFLUENCE_PASSWORD",   "pass")
 os.environ.setdefault("CONFLUENCE_SPACE_KEYS", "TEST")
 os.environ.setdefault("GEMINI_API_KEY",        "fake-key")
 os.environ.setdefault("CHROMA_DB_PATH",        "/tmp/test_chroma")
+# Disable Supabase auth for unit tests (no Supabase project needed).
+# Endpoints run with an anonymous user; persistence helpers no-op.
+os.environ.setdefault("AUTH_ENABLED",          "false")
 
 from unittest.mock import MagicMock, patch
 from fastapi.testclient import TestClient
