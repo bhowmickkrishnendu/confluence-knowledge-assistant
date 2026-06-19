@@ -226,3 +226,12 @@ curl -X POST http://localhost:8000/index/full
 | New page added | Immediately, manually | POST /index/page/{id} |
 | Many pages changed | Any time | POST /index/incremental |
 | Complete rebuild | After structural changes | POST /index/full |
+
+**How incremental indexing detects changes:** each run records its start time in
+`data/index_state.json`. The next incremental run lists every page in the
+configured spaces with its `version.when` (last-modified) timestamp and compares
+it against that recorded time — only pages whose timestamp is newer have their
+full body + PDF attachments fetched, re-chunked, and upserted (old chunks for the
+page are deleted first). Comparison is done client-side on ISO-8601 UTC
+timestamps, so it is exact and timezone-safe. If no previous run exists, it
+automatically falls back to a full index.
