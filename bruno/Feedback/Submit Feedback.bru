@@ -1,0 +1,33 @@
+meta {
+  name: Submit Feedback
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{baseUrl}}/feedback
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "message_id": "{{message_id}}",
+    "rating": "down",
+    "correction": "The correct VPN client is GlobalProtect, not AnyConnect."
+  }
+}
+
+docs {
+  Rate an assistant answer 👍/👎 with an optional correction. Uses the
+  `message_id` saved by the Search request. `rating` must be "up" or "down".
+  Corrections are persisted in Supabase for future retrieval tuning.
+}

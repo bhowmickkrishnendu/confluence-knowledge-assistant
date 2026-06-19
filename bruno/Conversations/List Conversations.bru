@@ -1,0 +1,23 @@
+meta {
+  name: List Conversations
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/conversations?limit=50
+  body: none
+  auth: bearer
+}
+
+params:query {
+  limit: 50
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+docs {
+  List the authenticated caller's conversations, most recent first.
+}

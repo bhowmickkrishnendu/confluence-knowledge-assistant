@@ -1,0 +1,24 @@
+meta {
+  name: Failed Searches
+  type: http
+  seq: 3
+}
+
+get {
+  url: {{baseUrl}}/analytics/failed-searches?days=30&limit=20
+  body: none
+  auth: bearer
+}
+
+params:query {
+  days: 30
+  limit: 20
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+docs {
+  Questions that most often returned no grounded answer.
+}

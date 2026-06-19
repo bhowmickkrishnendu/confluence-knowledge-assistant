@@ -1,0 +1,24 @@
+meta {
+  name: List Pages
+  type: http
+  seq: 5
+}
+
+get {
+  url: {{baseUrl}}/index/pages?space_key={{space_key}}
+  body: none
+  auth: bearer
+}
+
+params:query {
+  space_key: {{space_key}}
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+docs {
+  List all indexed pages. The `space_key` query param is optional - remove it
+  (or clear the env var) to list pages across all spaces.
+}

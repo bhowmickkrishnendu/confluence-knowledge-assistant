@@ -1,0 +1,20 @@
+meta {
+  name: Get Conversation
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{baseUrl}}/conversations/{{conversation_id}}
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+docs {
+  Full message history (chronological) of one conversation. Uses the
+  `conversation_id` saved by the Search request.
+}

@@ -1,0 +1,45 @@
+meta {
+  name: 01 Search
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{baseUrl}}/search
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "question": "How do I request VPN access?",
+    "top_k": 5,
+    "space_key": null,
+    "min_score": null,
+    "conversation_id": null
+  }
+}
+
+script:post-response {
+  // Capture the conversation + assistant message ids for follow-ups / feedback.
+  const b = res.getBody();
+  if (b && b.conversation_id) bru.setEnvVar("conversation_id", b.conversation_id);
+  if (b && b.message_id) bru.setEnvVar("message_id", b.message_id);
+}
+
+docs {
+  Main RAG query. Returns a grounded answer + source pages, plus a
+  `conversation_id` and `message_id`.
+
+  This request saves both ids to environment variables so you can immediately
+  run "02 Search Follow-up" (reuses conversation_id) or "Submit Feedback"
+  (reuses message_id).
+}
