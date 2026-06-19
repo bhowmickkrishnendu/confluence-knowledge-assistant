@@ -27,11 +27,32 @@ from requests.auth import HTTPBasicAuth
 from bs4 import BeautifulSoup
 import html2text
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import List, Optional, Dict, Any, Generator
 import time
 
 from app.config import settings
 from app.logger import logger
+
+
+def _parse_iso(ts: str) -> Optional[datetime]:
+    """
+    Parse an ISO-8601 timestamp into a timezone-aware datetime (assumes UTC if
+    no offset is present). Returns None if the value can't be parsed.
+
+    Handles both our stored timestamps (``...+00:00``) and Confluence's
+    ``version.when`` values (``...Z`` / ``...000Z``).
+    """
+    if not ts:
+        return None
+    s = ts.strip().replace("Z", "+00:00")
+    try:
+        dt = datetime.fromisoformat(s)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
 
 
 @dataclass
@@ -221,6 +242,40 @@ class ConfluenceClient:
 
         logger.info(f"Space {space_key}: found {len(ids)} pages total")
         return ids
+
+    def _iter_space_page_versions(
+        self, space_key: str
+    ) -> Generator[Dict[str, str], None, None]:
+        """
+        Yield {"id", "when"} for every current page in a space, where ``when``
+        is the page's last-modified timestamp (version.when).
+
+        This is cheap - it only lists pages with their version metadata and
+        does NOT fetch page bodies or attachments. Used by incremental indexing
+        to decide which pages actually changed before fetching their content.
+        """
+        start = 0
+        while True:
+            data = self._get(
+                "/content",
+                {
+                    "spaceKey": space_key,
+                    "type":     "page",
+                    "status":   "current",
+                    "limit":    self.BATCH_SIZE,
+                    "start":    start,
+                    "expand":   "version",
+                },
+            )
+            results = data.get("results", [])
+            for r in results:
+                yield {
+                    "id":   r["id"],
+                    "when": r.get("version", {}).get("when", ""),
+                }
+            if len(results) < self.BATCH_SIZE:
+                break
+            start += self.BATCH_SIZE
 
     # -- PDF ATTACHMENTS -------------------------------------------------------
 
@@ -414,26 +469,60 @@ class ConfluenceClient:
         """
         Yield pages modified after `since_iso` (ISO-8601 string).
         Used by the incremental reindex job.
-        """
-        for space_key in settings.confluence_space_keys:
-            start = 0
-            while True:
-                data = self._get(
-                    "/content/search",
-                    {
-                        "cql":    f'space="{space_key}" AND lastModified > "{since_iso}" AND type=page',
-                        "limit":  self.BATCH_SIZE,
-                        "start":  start,
-                        "expand": "body.storage,version,ancestors,metadata.labels,space",
-                    }
-                )
-                results = data.get("results", [])
-                for r in results:
-                    page_id = r["id"]
-                    record  = self._fetch_page(page_id)
-                    if record and record.plain_text.strip():
-                        yield record
 
-                if len(results) < self.BATCH_SIZE:
-                    break
-                start += self.BATCH_SIZE
+        Detection is done by comparing each page's ``version.when`` timestamp
+        against `since_iso` on our side, rather than via a CQL date filter.
+        Confluence CQL only accepts coarse ``"yyyy-MM-dd HH:mm"`` dates and
+        interprets them in the instance timezone, which makes precise,
+        timezone-safe "changed since" filtering unreliable. Both timestamps
+        here are ISO-8601 UTC, so a direct comparison is exact.
+
+        Only pages that actually changed have their full body + attachments
+        fetched, so this stays much cheaper than a full reindex.
+        """
+        since_dt = _parse_iso(since_iso)
+        if since_dt is None:
+            logger.warning(
+                f"Could not parse 'since' timestamp '{since_iso}'  -  "
+                "falling back to a full crawl"
+            )
+            yield from self.crawl()
+            return
+
+        seen: set = set()
+        changed = 0
+
+        # 1) Scan configured spaces for pages newer than `since`
+        for space_key in settings.confluence_space_keys:
+            try:
+                for item in self._iter_space_page_versions(space_key):
+                    page_id = item["id"]
+                    when_dt = _parse_iso(item["when"])
+                    if when_dt is None or when_dt <= since_dt:
+                        continue
+                    if page_id in seen:
+                        continue
+                    seen.add(page_id)
+                    record = self._fetch_page(page_id)
+                    if record and record.plain_text.strip():
+                        changed += 1
+                        logger.debug(f"Changed since {since_iso}: '{record.title}'")
+                        yield record
+            except Exception as e:
+                logger.error(f"Failed scanning space {space_key} for changes: {e}")
+
+        # 2) Also check any explicitly-configured page IDs
+        for page_id in settings.confluence_page_ids:
+            if page_id in seen:
+                continue
+            record = self._fetch_page(page_id)
+            if not record:
+                continue
+            when_dt = _parse_iso(record.last_modified)
+            if when_dt is not None and when_dt > since_dt and record.plain_text.strip():
+                seen.add(page_id)
+                changed += 1
+                logger.debug(f"Changed since {since_iso}: '{record.title}'")
+                yield record
+
+        logger.info(f"Incremental scan: {changed} page(s) modified since {since_iso}")
