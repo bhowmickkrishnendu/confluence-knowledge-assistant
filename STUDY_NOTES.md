@@ -120,7 +120,11 @@ app/vector_store.py
   - PersistentClient: saves to disk at CHROMA_DB_PATH
   - SentenceTransformer: the embedding model (runs on CPU)
   - upsert_chunks(): add or replace chunks (safe to call multiple times)
-  - search(): find top-K most similar chunks for a query
+  - search(): find top-K relevant chunks - now HYBRID (vector + BM25 keyword
+    fused with RRF) when HYBRID_SEARCH_ENABLED; falls back to vector-only
+  - keyword_search(): pure BM25 keyword search (debug/inspection)
+  - BM25 index is built in-memory from ChromaDB docs and rebuilt (lazily)
+    whenever the corpus changes (upsert/delete/clear set a "dirty" flag)
   - delete_page(): remove all chunks for one page (before re-indexing it)
   - count(): how many chunks are currently stored
 
@@ -149,6 +153,31 @@ app/api.py
   - SearchRequest/SearchResponse: Pydantic models validate input/output types
   - background_tasks.add_task(): runs indexing in background thread
   - _index_lock: threading.Lock prevents two reindex jobs running at once
+
+app/supabase_client.py
+  Lazily builds the two Supabase clients (added for auth + persistence).
+  - get_supabase(): service-role client for backend DB access (bypasses RLS,
+    server-side only) - conversations, messages, feedback, query_logs
+  - get_auth_client(): anon client, used ONLY for password login
+  - Both return None if Supabase isn't configured  ->  callers degrade gracefully
+  - `supabase` package imported lazily  ->  app still starts without it installed
+
+app/auth.py
+  Supabase-backed authentication (login only - no public sign-up).
+  - login(): exchanges email+password for a Supabase session (access/refresh JWT)
+  - get_current_user(): FastAPI dependency that verifies the Bearer JWT LOCALLY
+    (HS256 with SUPABASE_JWT_SECRET)  -  no network call per request
+  - When AUTH_ENABLED=false  ->  returns an anonymous user, skips verification
+  - Users are created in the Supabase dashboard, not via the API
+
+app/store.py
+  Supabase (Postgres) data-access layer for the features built ON TOP of RAG.
+  - Conversation memory: create_conversation / add_message / get_recent_messages
+  - Feedback loop:       add_feedback (up/down rating + optional correction)
+  - Query analytics:     log_query + analytics_summary / top_questions /
+                         failed_searches / missing_knowledge
+  - Every function is best-effort: no Supabase  ->  returns None/[] and logs a
+    warning, so the API keeps serving search without persistence
 
 main.py
   Application entry point.
@@ -313,6 +342,46 @@ API_HOST / API_PORT
   0.0.0.0 = listen on all network interfaces (accessible from other machines)
   localhost = only accessible from the VM itself (not useful for production)
 
+-- Hybrid search settings --
+
+HYBRID_SEARCH_ENABLED
+  true (default) = combine vector + BM25 keyword search, fuse with RRF.
+  false = pure vector (semantic) search only.
+  Also auto-disabled if rank-bm25 isn't installed (graceful fallback).
+
+HYBRID_RRF_K
+  RRF constant (default: 60). Larger = flatter weighting across ranks.
+  60 is the widely-used default from the original RRF paper.
+
+HYBRID_FETCH_K
+  How many candidates to pull from EACH index (vector + keyword) before
+  fusing (default: 20). Bigger = more thorough fusion, slightly slower.
+
+-- Supabase settings (auth + persistence) --
+
+SUPABASE_URL
+  Your Supabase project URL (https://xxxx.supabase.co).
+  Unset  ->  auth + persistence disabled, app still serves search.
+
+SUPABASE_ANON_KEY
+  Public anon key. Used ONLY for the login call (sign_in_with_password).
+
+SUPABASE_SERVICE_ROLE_KEY
+  Secret key for backend DB access. Bypasses Row Level Security, so it must
+  stay server-side only - never ship it to the browser/UI.
+
+SUPABASE_JWT_SECRET
+  The project's JWT signing secret. Used to verify each request's Bearer
+  token LOCALLY (no network round-trip per request).
+
+AUTH_ENABLED
+  true (default) = require a valid Supabase JWT on all endpoints except
+  /health. false = every request runs as an anonymous user (local dev/tests).
+
+CONVERSATION_HISTORY_TURNS
+  How many prior messages to feed back as context for follow-up questions
+  (default: 6). More = better follow-up understanding, longer prompts.
+
 
 ================================================================================
 PART 6: HOW CONFLUENCE REST API WORKS
@@ -378,3 +447,201 @@ PART 7: WHAT HAPPENS ON FIRST RUN
    - run_incremental_index() is called
    - Queries Confluence: "what pages changed since last run?"
    - Re-indexes only those pages (much faster)
+
+
+================================================================================
+PART 8: HYBRID SEARCH  -  VECTOR + KEYWORD
+================================================================================
+
+Why we added it:
+  Pure vector search is great at MEANING but can miss EXACT terms.
+  Ask for an error code like "ERR_4021" or a product name "Vault-X" and
+  semantic search might rank a vaguely-related paragraph above the page that
+  literally contains that token. Keyword search is the opposite: great at
+  exact matches, blind to synonyms.
+  Hybrid search runs BOTH and combines them  ->  best of both worlds.
+
+The two retrievers:
+  1. VECTOR (dense)   -  ChromaDB cosine similarity (the original search)
+  2. KEYWORD (sparse) -  BM25 over the same chunks
+
+  BM25 = the classic search-engine ranking formula (think Lucene/Elasticsearch).
+  - Scores a document by how often the query words appear in it,
+    down-weighting very common words and very long documents.
+  - We use the pure-Python `rank-bm25` library  -  no external search server.
+  - The BM25 index lives IN MEMORY, rebuilt from the chunks stored in ChromaDB.
+    Any upsert/delete/clear marks it "dirty" so it rebuilds on the next search.
+  - If rank-bm25 isn't installed  ->  silently falls back to vector-only.
+
+How the two rankings are combined  -  RRF (Reciprocal Rank Fusion):
+  We do NOT try to add a cosine score (0-1) to a BM25 score (unbounded) -
+  they're on different scales. Instead we use only the RANK position in
+  each list:
+
+      fused_score(chunk) = sum over each list it appears in of  1 / (k + rank)
+
+  - rank is the position (0, 1, 2, ...) in that retriever's result list
+  - k = HYBRID_RRF_K (default 60), a smoothing constant
+  - A chunk ranked highly by BOTH retrievers gets two contributions  ->  wins
+  - A chunk only one retriever found still counts, just less
+
+  Example (k=60):
+    Chunk A: vector rank 0, keyword rank 2  ->  1/60 + 1/62 = 0.0328
+    Chunk B: vector rank 1 only             ->  1/61        = 0.0164
+     ->  A ranks above B
+
+The flow (vector_store._hybrid_search):
+  1. Pull top HYBRID_FETCH_K candidates from the vector index
+  2. Pull top HYBRID_FETCH_K candidates from the BM25 index
+  3. Union them, compute each chunk's RRF score, sort, keep top-K
+  4. Backfill a real cosine score for keyword-only hits
+     ->  so MIN_SCORE_THRESHOLD filtering downstream still works
+  5. Each returned hit carries "keyword_match": True/False
+
+Toggle with HYBRID_SEARCH_ENABLED (default true).
+
+
+================================================================================
+PART 9: AUTHENTICATION  -  SUPABASE LOGIN
+================================================================================
+
+What changed:
+  The API used to be open. Now (when AUTH_ENABLED=true) every endpoint except
+  /health requires a valid login token.
+
+Why Supabase:
+  Supabase gives us a hosted Postgres + a ready-made auth system (users,
+  passwords, JWT issuing) without us building login/session code ourselves.
+
+Login-only, no sign-up:
+  There is intentionally NO public "register" endpoint. Users are created by
+  an admin in the Supabase dashboard (Authentication -> Users). This is an
+  internal company tool  -  you don't want strangers self-registering.
+
+How a request gets authenticated:
+  1. Client calls POST /auth/login with email + password
+     - app/auth.login() forwards these to Supabase via the ANON client
+     - Supabase verifies and returns a session: access_token + refresh_token
+       (the access_token is a JWT  -  a signed token containing the user id)
+  2. Client sends that token on every later request:
+       Authorization: Bearer <access_token>
+  3. get_current_user() (a FastAPI dependency) runs on each protected route:
+     - Decodes + verifies the JWT LOCALLY using SUPABASE_JWT_SECRET (HS256)
+     - No network call to Supabase per request  ->  fast
+     - Valid    ->  returns {user_id, email, claims}
+     - Missing  ->  401, Invalid/expired  ->  401, misconfigured  ->  500
+
+Two Supabase clients, two keys (important security point):
+  - ANON key          -  public, only used for the login call
+  - SERVICE_ROLE key  -  secret, full DB access, bypasses Row Level Security.
+                         Used ONLY server-side for reading/writing our tables.
+                         Never expose this to the browser.
+
+Graceful degradation:
+  Set AUTH_ENABLED=false (and/or leave Supabase unconfigured) and the
+  dependency returns an anonymous user  ->  handy for local dev and unit tests.
+
+
+================================================================================
+PART 10: CONVERSATION MEMORY  -  FOLLOW-UP QUESTIONS
+================================================================================
+
+The problem:
+  Each /search call used to be stateless. Ask "How do I request VPN access?"
+  then "And how long does it take to get approved?" - the second question is
+  meaningless on its own ("how long does WHAT take?"). The system had no idea
+  what "it" referred to.
+
+The fix  -  remember the recent turns of the conversation:
+  Two Supabase tables:
+    conversations  -  one row per chat thread (id, user_id, title)
+    messages       -  one row per turn (conversation_id, role, content, sources)
+                      role is "user" or "assistant"
+
+The flow on /search:
+  1. If the request includes a conversation_id, we load the last N messages
+     (N = CONVERSATION_HISTORY_TURNS, default 6) via store.get_recent_messages
+  2. Those turns are passed into rag_engine.query(history=...) and injected
+     into the prompt as a "Recent conversation" block, so Gemini can resolve
+     "it" / "that" / "the second option" against the earlier turns
+  3. After answering, we persist BOTH the user question and the assistant
+     answer as new messages (and create the conversation if it didn't exist)
+  4. The response returns conversation_id (reuse it to continue the thread)
+     and message_id (the assistant turn  -  used by the feedback endpoint)
+
+Note the distinction:
+  - RETRIEVAL still happens on the current question only (we search Confluence
+    for the new question's text)
+  - The history is used to help Gemini UNDERSTAND the question, not to search
+
+Endpoints:
+  GET /conversations             -  list a user's threads
+  GET /conversations/{id}        -  full message history of one thread
+
+Like everything Supabase-backed, this no-ops cleanly if Supabase is off  -
+search still works, it just won't remember anything.
+
+
+================================================================================
+PART 11: FEEDBACK LOOP  -  THUMBS UP / DOWN + CORRECTIONS
+================================================================================
+
+Purpose:
+  Capture whether each answer was actually good, so we can (a) measure quality
+  over time and (b) collect human corrections to improve retrieval/answers later.
+
+How it works:
+  - Every assistant answer has a message_id (returned from /search)
+  - Client calls POST /feedback with:
+        message_id  -  which answer is being rated
+        rating      -  "up" or "down"
+        correction  -  (optional) the user's note on what the right answer was
+  - store.add_feedback() writes a row to the `feedback` table linked to that
+    message_id and the user_id
+
+Why store corrections:
+  A thumbs-down plus "the actual VPN approver is the IT Security team, not HR"
+  is gold. These corrections are the raw material for future retrieval tuning -
+  e.g. spotting pages that should rank higher, or content that's missing/wrong.
+  (Storing them is step one; feeding them back into ranking is future work.)
+
+
+================================================================================
+PART 12: QUERY ANALYTICS DASHBOARD
+================================================================================
+
+Every /search is logged (best-effort) to the `query_logs` table with:
+  question, answered (bool), chunks_used, total_chunks_found, top_score,
+  space_key, user_id, conversation_id, created_at
+
+  "answered" = did we use at least one chunk above the relevance threshold?
+  (chunks_used > 0). If nothing cleared the bar, the query is a "failure" -
+  the system had no good grounding for it.
+
+The analytics helpers (app/store.py) aggregate these logs over a time window
+(default 30 days) IN PROCESS  -  pull recent rows, group by normalized
+(lowercased) question text, then tally:
+
+  GET /analytics/summary
+     ->  totals + success rate (answered / total) over the window
+
+  GET /analytics/top-topics       (top_questions)
+     ->  most frequently asked questions  -  what people actually need
+
+  GET /analytics/failed-searches  (failed_searches)
+     ->  questions that often returned NO good answer  -  rank by failure count
+
+  GET /analytics/missing-knowledge  (missing_knowledge)
+     ->  questions asked but NEVER once successfully answered
+     ->  these are your KNOWLEDGE GAPS  -  docs you should write or fix in
+         Confluence (then re-index and the gap closes)
+
+Why this matters:
+  It turns the search box into a listening tool. Failed + missing-knowledge
+  reports tell the documentation team exactly what to write next, driven by
+  real user demand instead of guesswork.
+
+Scale note:
+  Aggregation pulls up to _ANALYTICS_ROW_CAP (10,000) most-recent rows. The
+  summary reports row_cap_hit=true if that limit was reached, so you know the
+  numbers are based on the most recent slice rather than all history.
