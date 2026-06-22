@@ -1,6 +1,6 @@
 # Confluence RAG API
 
-Ask questions about your internal ITES documentation.
+Ask questions about your internal documentation.
 Answers are grounded in live Confluence pages, with direct source URLs.
 
 Python compatibility: 3.11 to 3.14.
