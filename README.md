@@ -10,7 +10,8 @@ Python compatibility: 3.11 to 3.14.
 ## What It Does
 
 - Crawls your Confluence spaces via REST API
-- Breaks pages into overlapping text chunks
+- **PDF attachment extraction** — automatically downloads and extracts text from PDF attachments on each page using `pdfplumber`, so knowledge buried in uploaded PDFs is searchable too (toggle with `CONFLUENCE_INDEX_PDF_ATTACHMENTS`, configurable size limit via `PDF_MAX_SIZE_MB`)
+- Breaks pages **and** their PDF attachments into overlapping text chunks
 - Embeds chunks locally using `all-MiniLM-L6-v2` (no API cost)
 - Stores vectors in ChromaDB on disk (survives restarts)
 - **Hybrid search** — combines vector (semantic) search with BM25 keyword search, fused via Reciprocal Rank Fusion (RRF), so both meaning-based and exact-term queries are well served
@@ -26,22 +27,34 @@ Python compatibility: 3.11 to 3.14.
 ## Architecture
 
 ```
-User Question
-     |
-FastAPI /search
-     |
-VectorStore.search()           <-  Hybrid retrieval (configurable):
-     |                              • Vector search  - ChromaDB cosine similarity
-     |                                                 (sentence-transformers, CPU)
-     |                              • Keyword search - BM25 over the same chunks
-     |                              • Fused with Reciprocal Rank Fusion (RRF)
-Top-K relevant chunks
-     |
-RAGEngine.query()              <-  Builds prompt with chunks as context
-     |
-Gemini 3.5 Flash               <-  Generates grounded answer
-     |
-Answer + Source URLs           ->  returned to user (your UI calls this)
+Indexing:
+  Confluence REST API
+       |
+  Page body (HTML → text)  +  PDF attachments (pdfplumber → text)
+       |
+  Chunker (overlapping sentence-aware splits)
+       |
+  SentenceTransformer (all-MiniLM-L6-v2, CPU)  →  384-dim vectors
+       |
+  ChromaDB (persisted on disk) + in-memory BM25 index
+
+Querying:
+  User Question
+       |
+  FastAPI /search
+       |
+  VectorStore.search()           <-  Hybrid retrieval (configurable):
+       |                              • Vector search  - ChromaDB cosine similarity
+       |                                                 (sentence-transformers, CPU)
+       |                              • Keyword search - BM25 over the same chunks
+       |                              • Fused with Reciprocal Rank Fusion (RRF)
+  Top-K relevant chunks
+       |
+  RAGEngine.query()              <-  Builds prompt with chunks as context
+       |
+  Gemini 3.5 Flash               <-  Generates grounded answer
+       |
+  Answer + Source URLs           ->  returned to user (your UI calls this)
 ```
 
 ---
@@ -58,8 +71,9 @@ confluence_rag/
 ├-- app/
 |   ├-- config.py               <-  all settings from .env
 |   ├-- logger.py               <-  loguru setup
-|   ├-- confluence_client.py    <-  Confluence REST API crawler
-|   ├-- chunker.py              <-  text chunking logic
+|   ├-- confluence_client.py    <-  Confluence REST API crawler + PDF attachment fetcher
+|   ├-- pdf_extractor.py        <-  extracts text from PDF bytes (pdfplumber)
+|   ├-- chunker.py              <-  text chunking logic (page body + PDF attachments)
 |   ├-- vector_store.py         <-  ChromaDB wrapper + BM25 hybrid search
 |   ├-- rag_engine.py           <-  retrieval + Gemini generation
 |   ├-- indexer.py              <-  full + incremental index management
