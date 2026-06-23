@@ -46,6 +46,7 @@ apscheduler>=3.10.4,<4.0
 supabase>=2.4.0,<3.0
 # Local verification of Supabase access-token JWTs (HS256)
 PyJWT>=2.8.0,<3.0
+cryptography>=42.0.5
 
 # -- Config & Validation -------------------------------------------------------
 python-dotenv>=1.0.1,<2.0

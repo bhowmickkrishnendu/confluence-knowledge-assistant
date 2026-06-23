@@ -29,6 +29,18 @@ _bearer = HTTPBearer(auto_error=False)
 
 ANON_USER: Dict[str, Any] = {"user_id": None, "email": "anonymous", "claims": {}}
 
+_jwks_client = None
+
+
+def get_jwks_client():
+    """Return a module-level cached PyJWKClient instance if settings.supabase_url is configured."""
+    global _jwks_client
+    if _jwks_client is None and settings.supabase_url:
+        from jwt import PyJWKClient
+        jwks_url = f"{settings.supabase_url.rstrip('/')}/auth/v1/.well-known/jwks.json"
+        _jwks_client = PyJWKClient(jwks_url)
+    return _jwks_client
+
 
 def get_current_user(
     creds: Optional[HTTPAuthorizationCredentials] = Depends(_bearer),
@@ -48,26 +60,62 @@ def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    if not settings.supabase_jwt_secret:
-        # Misconfiguration, not a client error.
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Authentication is enabled but SUPABASE_JWT_SECRET is not set.",
-        )
-
     import jwt  # lazy import so the module loads without PyJWT installed
 
     try:
-        payload = jwt.decode(
-            creds.credentials,
-            settings.supabase_jwt_secret,
-            algorithms=["HS256"],
-            audience="authenticated",
-        )
-    except Exception as e:  # jwt.PyJWTError and friends
+        unverified_header = jwt.get_unverified_header(creds.credentials)
+        alg = unverified_header.get("alg")
+    except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=f"Invalid or expired token: {e}",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    if alg == "HS256":
+        if not settings.supabase_jwt_secret:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Authentication is enabled with HS256 but SUPABASE_JWT_SECRET is not set.",
+            )
+        try:
+            payload = jwt.decode(
+                creds.credentials,
+                settings.supabase_jwt_secret,
+                algorithms=["HS256"],
+                audience="authenticated",
+            )
+        except Exception as e:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail=f"Invalid or expired token: {e}",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+    elif alg in ("RS256", "ES256"):
+        jwks_client = get_jwks_client()
+        if not jwks_client:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Supabase URL is not configured. Cannot verify asymmetric token.",
+            )
+        try:
+            signing_key = jwks_client.get_signing_key_from_jwt(creds.credentials)
+            payload = jwt.decode(
+                creds.credentials,
+                signing_key.key,
+                algorithms=[alg],
+                audience="authenticated",
+            )
+        except Exception as e:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail=f"Invalid or expired token: {e}",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=f"Invalid or expired token: Unsupported signing algorithm: {alg}",
             headers={"WWW-Authenticate": "Bearer"},
         )
 

@@ -84,11 +84,11 @@ async def lifespan(app: FastAPI):
             "Supabase NOT configured - login, conversation memory, feedback and "
             "analytics are disabled (search still works)"
         )
-    if settings.auth_enabled and not settings.supabase_jwt_secret:
+    if settings.auth_enabled and not settings.supabase_jwt_secret and not settings.supabase_url:
         logger.error(
-            "AUTH_ENABLED is true but SUPABASE_JWT_SECRET is not set - protected "
-            "endpoints will reject all requests. Set SUPABASE_JWT_SECRET or "
-            "AUTH_ENABLED=false."
+            "AUTH_ENABLED is true but neither SUPABASE_JWT_SECRET nor SUPABASE_URL is set - "
+            "protected endpoints will reject all requests. Set SUPABASE_JWT_SECRET, "
+            "SUPABASE_URL, or AUTH_ENABLED=false."
         )
 
     # Initialise vector store (loads existing index from disk)
