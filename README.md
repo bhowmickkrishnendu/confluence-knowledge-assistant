@@ -223,9 +223,13 @@ conversation memory, the feedback loop, and query analytics.
    SUPABASE_URL=https://your-project.supabase.co
    SUPABASE_ANON_KEY=...              # login only
    SUPABASE_SERVICE_ROLE_KEY=...      # backend DB access (keep secret)
-   SUPABASE_JWT_SECRET=...            # verifies access tokens locally
+   SUPABASE_JWT_SECRET=...            # verifies symmetric HS256 tokens locally (optional)
    AUTH_ENABLED=true
    ```
+
+   > [!NOTE]
+   > **Asymmetric JWT Verification (RS256/ES256)**: The application automatically handles both symmetric (`HS256` via the local `SUPABASE_JWT_SECRET`) and asymmetric (`RS256`, `ES256`) signing keys. If using asymmetric signing keys (the default in newer Supabase projects), public keys are dynamically retrieved and cached from your project's JWKS endpoint using `SUPABASE_URL`.
+
 3. Create users in **Authentication → Users** (login only — the API exposes no
    public sign-up).
 
@@ -298,6 +302,7 @@ ordering), so relevance percentages and thresholds remain meaningful.
 | `HYBRID_SEARCH_ENABLED` | `true` | Set `false` to fall back to pure vector search |
 | `HYBRID_RRF_K` | `60` | RRF constant; larger = flatter weighting across ranks |
 | `HYBRID_FETCH_K` | `20` | Candidates pulled from *each* retriever before fusing |
+| `MASK_SENSITIVE_INFO` | `true` | Set `false` to disable redacting passwords, keys, and tokens from context and answers |
 
 > If the `rank-bm25` package is unavailable at runtime, the app logs a warning
 > and automatically degrades to vector-only search — it never fails to start.

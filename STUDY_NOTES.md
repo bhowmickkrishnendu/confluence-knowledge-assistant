@@ -165,8 +165,10 @@ app/supabase_client.py
 app/auth.py
   Supabase-backed authentication (login only - no public sign-up).
   - login(): exchanges email+password for a Supabase session (access/refresh JWT)
-  - get_current_user(): FastAPI dependency that verifies the Bearer JWT LOCALLY
-    (HS256 with SUPABASE_JWT_SECRET)  -  no network call per request
+  - get_current_user(): FastAPI dependency that verifies the Bearer JWT LOCALLY.
+    Supports both symmetric (`HS256` verified against `SUPABASE_JWT_SECRET`) and
+    asymmetric (`RS256`, `ES256` verified using public keys fetched dynamically
+    and cached from the JWKS endpoint of your `SUPABASE_URL`) algorithms.
   - When AUTH_ENABLED=false  ->  returns an anonymous user, skips verification
   - Users are created in the Supabase dashboard, not via the API
 
@@ -371,12 +373,16 @@ SUPABASE_SERVICE_ROLE_KEY
   stay server-side only - never ship it to the browser/UI.
 
 SUPABASE_JWT_SECRET
-  The project's JWT signing secret. Used to verify each request's Bearer
-  token LOCALLY (no network round-trip per request).
+  The project's JWT signing secret. Optional; used to verify each request's Bearer
+  token LOCALLY when using legacy symmetric HS256 tokens. Unused for asymmetric keys (RS256/ES256).
 
 AUTH_ENABLED
   true (default) = require a valid Supabase JWT on all endpoints except
   /health. false = every request runs as an anonymous user (local dev/tests).
+
+MASK_SENSITIVE_INFO
+  true (default) = redact passwords, access tokens, and API keys in retrieved context
+  and generated answers. false = keep original text untouched, bypass redaction.
 
 CONVERSATION_HISTORY_TURNS
   How many prior messages to feed back as context for follow-up questions
@@ -526,8 +532,8 @@ How a request gets authenticated:
   2. Client sends that token on every later request:
        Authorization: Bearer <access_token>
   3. get_current_user() (a FastAPI dependency) runs on each protected route:
-     - Decodes + verifies the JWT LOCALLY using SUPABASE_JWT_SECRET (HS256)
-     - No network call to Supabase per request  ->  fast
+     - Decodes + verifies the JWT LOCALLY. Supports both symmetric (`HS256` verified against `SUPABASE_JWT_SECRET`) and asymmetric (`RS256`, `ES256`) algorithms. For asymmetric signatures, keys are dynamically fetched from the JWKS endpoint of your `SUPABASE_URL` and cached in memory.
+     - No network call to Supabase per request (after keys are cached)  ->  fast
      - Valid    ->  returns {user_id, email, claims}
      - Missing  ->  401, Invalid/expired  ->  401, misconfigured  ->  500
 

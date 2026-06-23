@@ -106,14 +106,9 @@ def test_rag_suppresses_sources_when_answer_not_found(monkeypatch):
         def __init__(self, text):
             self.text = text
 
-    class FakeModel:
-        def __init__(self, *args, **kwargs):
-            pass
-        def generate_content(self, prompt):
-            return FakeResponse("I could not find this in the documentation.")
-
-    monkeypatch.setattr('app.rag_engine.genai.configure', lambda *a, **k: None)
-    monkeypatch.setattr('app.rag_engine.genai.GenerativeModel', FakeModel)
+    mock_client = MagicMock()
+    mock_client.models.generate_content.return_value = FakeResponse("I could not find this in the documentation.")
+    monkeypatch.setattr('app.rag_engine.genai.Client', lambda *a, **k: mock_client)
 
     engine = RAGEngine(vector_store=mock_vs)
     result = engine.query("Where is the VPN policy?")
@@ -124,10 +119,72 @@ def test_rag_suppresses_sources_when_answer_not_found(monkeypatch):
     assert result["total_chunks_found"] == 0
 
 
+def test_rag_sensitive_masking_toggle(monkeypatch):
+    """
+    Ensure RAGEngine query respects settings.mask_sensitive_info.
+    When True (default), sensitive patterns are redacted.
+    When False, sensitive patterns are left intact.
+    """
+    from app.rag_engine import RAGEngine
+
+    mock_vs = MagicMock()
+    mock_vs.search.return_value = [
+        {
+            "page_id": "1",
+            "title": "VPN Policy",
+            "url": "http://conf/1",
+            "space_key": "TEST",
+            "score": 0.95,
+            "text": "The password is secret_pwd_123",
+        }
+    ]
+
+    class FakeResponse:
+        def __init__(self, text):
+            self.text = text
+
+    mock_client = MagicMock()
+    # Return a response that repeats the context/prompt so we can see if it was masked
+    mock_client.models.generate_content.side_effect = lambda model, contents, config=None: FakeResponse(
+        f"Answer with context: {contents}"
+    )
+    monkeypatch.setattr('app.rag_engine.genai.Client', lambda *a, **k: mock_client)
+
+    # 1. Test when masking is enabled (default)
+    with patch.object(settings, "mask_sensitive_info", True):
+        engine = RAGEngine(vector_store=mock_vs)
+        result = engine.query("What is the password?")
+        # The context in the prompt should be masked, so secret_pwd_123 won't be in result["answer"]
+        assert "secret_pwd_123" not in result["answer"]
+        assert "*****" in result["answer"]
+        assert "[Security Notice]" in result["answer"]
+
+    # 2. Test when masking is disabled
+    with patch.object(settings, "mask_sensitive_info", False):
+        engine = RAGEngine(vector_store=mock_vs)
+        result = engine.query("What is the password?")
+        # The password should be returned intact, and no security notice should be added
+        assert "secret_pwd_123" in result["answer"]
+        assert "[Security Notice]" not in result["answer"]
+
+
 if __name__ == "__main__":
     test_health()
     test_search_no_engine_returns_503()
     test_search_empty_index_returns_503()
     test_search_returns_answer()
     test_search_validates_short_question()
+    # Run the mocked unit tests
+    # Create fake monkeypatch for manual execution
+    class MonkeyPatch:
+        def setattr(self, target, value):
+            parts = target.split('.')
+            module_name = '.'.join(parts[:-1])
+            attr_name = parts[-1]
+            import importlib
+            module = importlib.import_module(module_name)
+            setattr(module, attr_name, value)
+    mp = MonkeyPatch()
+    test_rag_suppresses_sources_when_answer_not_found(mp)
+    test_rag_sensitive_masking_toggle(mp)
     print("All API tests passed.")

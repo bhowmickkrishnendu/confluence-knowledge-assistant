@@ -96,6 +96,9 @@ def _mask_sensitive_in_text(text: str) -> (str, bool):
 
     Returns a tuple of (redacted_text, found_flag).
     """
+    if not settings.mask_sensitive_info:
+        return text, False
+
     if not text:
         return text, False
 

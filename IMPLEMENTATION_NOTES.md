@@ -156,8 +156,9 @@ REINDEX_CRON=0 2 * * *
 SUPABASE_URL=https://your-project.supabase.co
 SUPABASE_ANON_KEY=your_supabase_anon_key
 SUPABASE_SERVICE_ROLE_KEY=your_supabase_service_role_key   # keep secret
-SUPABASE_JWT_SECRET=your_supabase_jwt_secret
+SUPABASE_JWT_SECRET=your_supabase_jwt_secret               # optional; required only for symmetric HS256 tokens
 AUTH_ENABLED=true                     # false = run fully open (no login)
+MASK_SENSITIVE_INFO=true              # false = disable masking passwords/keys/tokens from outputs
 CONVERSATION_HISTORY_TURNS=6
 ```
 
@@ -682,10 +683,11 @@ features added on top of the core RAG engine:
    repo, and run it. This creates `conversations`, `messages`, `feedback`,
    `query_logs` (with indexes + Row Level Security).
 3. Copy these into `.env` (from **Settings → API**):
-   - `SUPABASE_URL`
-   - `SUPABASE_ANON_KEY` (public; used only for login)
-   - `SUPABASE_SERVICE_ROLE_KEY` (**secret**; backend DB access, bypasses RLS)
-   - `SUPABASE_JWT_SECRET` (**Settings → API → JWT Settings**; verifies tokens)
+    - `SUPABASE_URL`
+    - `SUPABASE_ANON_KEY` (public; used only for login)
+    - `SUPABASE_SERVICE_ROLE_KEY` (**secret**; backend DB access, bypasses RLS)
+    - `SUPABASE_JWT_SECRET` (**Settings → API → JWT Settings**; optional, required only for legacy symmetric HS256 tokens)
+    - `MASK_SENSITIVE_INFO` (optional; defaults to `true`. Set to `false` to disable redacting sensitive values like passwords or keys)
 4. Set `AUTH_ENABLED=true`.
 5. Create users in **Authentication → Users → Add user** (set "Auto Confirm").
 
@@ -698,8 +700,7 @@ features added on top of the core RAG engine:
 - `POST /auth/login` exchanges email+password for a Supabase session via the
   anon client and returns `access_token` / `refresh_token`.
 - Every protected route depends on `get_current_user`, which verifies the
-  access-token JWT **locally** (HS256 against `SUPABASE_JWT_SECRET`) - no network
-  round-trip per request.
+  access-token JWT **locally**. It automatically supports both symmetric (`HS256` verified against `SUPABASE_JWT_SECRET`) and asymmetric (`RS256`, `ES256`) algorithms. For asymmetric signatures (default in newer Supabase projects), public keys are dynamically fetched from the JWKS endpoint of your `SUPABASE_URL` and cached locally, avoiding per-request network round-trips.
 - Tokens expire (default 1 hour). Clients re-login or use the `refresh_token`
   against Supabase's `/auth/v1/token?grant_type=refresh_token` endpoint.
 - `AUTH_ENABLED=false` disables all of this (requests run as an anonymous user);
@@ -794,6 +795,6 @@ curl -H "Authorization: Bearer $TOKEN" "http://your-vm-ip:8000/analytics/missing
 - **New dependencies:** `supabase` and `PyJWT` (already in `requirements.txt`) -
   run `pip install -r requirements.txt` after pulling this change.
 - **Startup check:** the log prints whether Supabase is configured and warns if
-  `AUTH_ENABLED=true` but `SUPABASE_JWT_SECRET` is missing (which would reject
+  `AUTH_ENABLED=true` but both `SUPABASE_JWT_SECRET` and `SUPABASE_URL` are missing (which would reject
   all requests).
 

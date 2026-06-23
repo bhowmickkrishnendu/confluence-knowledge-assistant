@@ -107,6 +107,9 @@ class Settings(BaseSettings):
     # Require a valid Supabase login (Bearer JWT) on all endpoints except /health.
     auth_enabled: bool = Field(True, validation_alias="AUTH_ENABLED")
 
+    # Enable/disable sensitive information masking (redaction of passwords, keys, etc.)
+    mask_sensitive_info: bool = Field(True, validation_alias="MASK_SENSITIVE_INFO")
+
     # Prior conversation turns included as context for follow-up questions.
     conversation_history_turns: int = Field(6, validation_alias="CONVERSATION_HISTORY_TURNS")
 
